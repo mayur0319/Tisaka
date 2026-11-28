@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#153b5b" />
+    <meta name="description" content="TISAKA customer support portal" />
+    <title>TISAKA Support — Service desk</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar" id="sidebar">
+        <a class="brand" href="#" aria-label="TISAKA Support home">
+          <span class="brand-mark"><span></span><span></span><span></span><span></span></span>
+          <span class="brand-name">TISAKA<span>SUPPORT</span></span>
+        </a>
+        <button class="sidebar-close" id="sidebar-close" type="button" aria-label="Close navigation">×</button>
+        <div class="workspace-label">WORKSPACE</div>
+        <nav class="primary-nav" aria-label="Main navigation">
+          <button class="nav-item active" data-page="overview"><span class="nav-icon">◫</span><span>Overview</span></button>
+          <button class="nav-item hidden" data-page="tickets"><span class="nav-icon">▤</span><span>Tickets</span><span class="nav-count" id="nav-count">3</span></button>
+          <button class="nav-item" data-page="help"><span class="nav-icon">♡</span><span>Help centre</span></button>
+        </nav>
+        <div class="sidebar-bottom">
+          <div class="sidebar-help">
+            <div class="help-orb">✦</div>
+            <strong>Need a hand?</strong>
+            <p>Our team is here to help you move forward.</p>
+            <a href="mailto:info.tisakacv@gmail.com">Contact support <span>↗</span></a>
+          </div>
+          <button class="profile-button" id="profile-button">
+            <span class="avatar avatar-user">TS</span>
+            <span class="profile-copy"><strong id="profile-name">Guest</strong><small id="profile-email">Not signed in</small></span>
+            <span class="profile-menu">···</span>
+          </button>
+        </div>
+      </aside>
+      <button class="sidebar-backdrop" id="sidebar-backdrop" type="button" aria-label="Close navigation" tabindex="-1"></button>
+
+      <main class="main-area">
+        <header class="topbar">
+          <div class="crumbs"><button class="mobile-menu" id="mobile-menu" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">☰</button><span>Support portal</span><span class="crumb-slash">/</span><strong id="crumb-current">Overview</strong></div>
+          <div class="top-actions">
+            <span class="preview-badge"><span></span> Interactive preview</span>
+            <label class="role-switch"><span>View</span><select id="role-select" aria-label="Preview as"><option value="customer">Customer</option><option value="agent">Support team</option></select></label>
+            <button class="icon-button sign-in-button" id="sign-in-button">Sign in <span>↗</span></button>
+            <button class="top-avatar" aria-label="Profile">TS</button>
+          </div>
+        </header>
+
+        <div class="content-wrap">
+          <section class="welcome-row">
+            <div>
+              <div class="eyebrow"><span class="eyebrow-dot"></span><span id="welcome-eyebrow">CUSTOMER SPACE</span></div>
+              <h1 id="page-title">Welcome to TISAKA support <span class="wave">✳</span></h1>
+              <p class="page-subtitle" id="page-subtitle">Raise a ticket without signing in, or sign in to see your requests.</p>
+            </div>
+            <button class="button button-primary" id="new-ticket"><span class="button-plus">＋</span> Raise a ticket</button>
+          </section>
+
+          <section class="hero-banner" id="hero-banner">
+            <div class="hero-copy">
+              <span class="hero-kicker">HERE WHEN YOU NEED US</span>
+              <h2>Good work deserves<br />great support.</h2>
+              <p>Tell us what’s on your mind. A TISAKA specialist will take it from here.</p>
+              <button class="button button-light" id="hero-ticket">Start a conversation <span>→</span></button>
+            </div>
+            <div class="hero-art" aria-hidden="true">
+              <div class="art-ring ring-one"></div><div class="art-ring ring-two"></div>
+              <div class="art-card card-back"><i></i><i></i><i></i></div>
+              <div class="art-card card-front"><div class="art-card-top"><span class="art-dot"></span><span>SUPPORT</span><b>✦</b></div><div class="art-line line-wide"></div><div class="art-line"></div><div class="art-check">✓</div></div>
+              <div class="art-spark spark-one">✳</div><div class="art-spark spark-two">✦</div><div class="art-bubble">●</div>
+            </div>
+          </section>
+
+          <section class="stats-grid hidden" id="stats-grid" aria-label="Ticket summary">
+            <article class="stat-card"><div class="stat-top"><span>Open tickets</span><span class="stat-icon icon-blue">▤</span></div><div class="stat-number" id="open-stat">03</div><div class="stat-note"><span class="status-dot dot-amber"></span> We’re on it</div></article>
+            <article class="stat-card"><div class="stat-top"><span>Resolved this month</span><span class="stat-icon icon-green">✓</span></div><div class="stat-number">12</div><div class="stat-note"><span class="note-muted">Looking good</span></div></article>
+            <article class="stat-card"><div class="stat-top"><span>Typical first reply</span><span class="stat-icon icon-lilac">◷</span></div><div class="stat-number stat-time">~ 1 hour</div><div class="stat-note"><span class="note-muted">During business hours</span></div></article>
+          </section>
+
+          <section class="ticket-panel hidden" id="ticket-panel">
+            <div class="panel-heading">
+              <div><div class="section-kicker">YOUR SUPPORT ACTIVITY</div><h2 id="ticket-heading">Recent tickets <span class="heading-count" id="ticket-total">03</span></h2></div>
+              <div class="panel-controls"><div class="filter-tabs" id="filter-tabs"><button class="filter-tab active" data-filter="all">All</button><button class="filter-tab" data-filter="open">Open</button><button class="filter-tab" data-filter="closed">Resolved</button></div><button class="text-link" id="view-all">View all <span>→</span></button></div>
+            </div>
+            <div class="ticket-table-wrap"><table class="ticket-table"><thead><tr><th>Ticket</th><th>Subject</th><th>Last update</th><th>Status</th><th></th></tr></thead><tbody id="ticket-rows"></tbody></table></div>
+            <div class="empty-state hidden" id="empty-state"><div class="empty-icon">▤</div><strong>No tickets here yet</strong><p>When you raise a ticket, you’ll see it right here.</p><button class="text-link" id="empty-create">Raise your first ticket →</button></div>
+            <div class="panel-footer"><span><span class="footer-lock">◉</span> Your support history is private to you</span><button class="text-link" id="footer-all">Go to tickets <span>→</span></button></div>
+          </section>
+
+          <section class="quick-help" id="quick-help">
+            <div class="quick-heading"><div><div class="section-kicker">A LITTLE MORE SUPPORT</div><h2>We’ve got you</h2></div><button class="text-link" data-page-link="help">Visit help centre <span>→</span></button></div>
+            <div class="help-grid">
+              <button class="help-card" id="quick-new"><span class="quick-icon quick-icon-blue">＋</span><span class="quick-copy"><strong>Start a new ticket</strong><small>Get help from a specialist</small></span><span class="card-arrow">↗</span></button>
+              <a class="help-card" href="mailto:info.tisakacv@gmail.com"><span class="quick-icon quick-icon-peach">✉</span><span class="quick-copy"><strong>Email our team</strong><small>info.tisakacv@gmail.com</small></span><span class="card-arrow">↗</span></a>
+              <button class="help-card" data-page-link="help"><span class="quick-icon quick-icon-green">✦</span><span class="quick-copy"><strong>Browse helpful guides</strong><small>Find a quick answer</small></span><span class="card-arrow">↗</span></button>
+            </div>
+          </section>
+          <footer class="page-footer"><span>© 2026 TISAKA Creative Ventures LLP</span><span>Sample workspace · No information is saved</span><a href="mailto:info.tisakacv@gmail.com">Contact us</a></footer>
+        </div>
+      </main>
+    </div>
+
+    <dialog class="modal" id="ticket-dialog">
+      <form class="modal-card ticket-form" id="ticket-form">
+        <div class="modal-head"><div><div class="section-kicker">WE’RE READY TO HELP</div><h2>Raise a support ticket</h2><p>Share a few details and our team will get back to you.</p></div><button type="button" class="close-button" data-close="ticket-dialog" aria-label="Close">×</button></div>
+        <div class="form-grid">
+          <label class="trap-field" aria-hidden="true">Leave this field empty<input name="website" autocomplete="off" tabindex="-1" /></label>
+          <label class="field"><span>Tally serial number <em>*</em></span><input required name="serial" placeholder="e.g. 123456789012" /></label>
+          <label class="field"><span>Company name <em>*</em></span><input required name="company" placeholder="Your company" /></label>
+          <label class="field"><span>Your name <em>*</em></span><input required name="name" id="ticket-name" placeholder="Full name" /></label>
+          <label class="field"><span>Phone number <em>*</em></span><input required name="phone" type="tel" placeholder="+91 00000 00000" /></label>
+          <label class="field"><span>Email address <em>*</em></span><input required name="email" type="email" id="ticket-email" placeholder="you@company.com" /></label>
+          <label class="field field-wide"><span>Subject <em>*</em></span><input required name="subject" placeholder="A short summary of the issue" /></label>
+          <label class="field field-wide"><span>Tell us a little more <em>*</em></span><textarea required name="description" rows="4" placeholder="What happened? What were you trying to do? Any details help us get to a solution faster."></textarea></label>
+          <label class="field"><span>When should we call you?</span><select name="callback"><option>Any time during business hours</option><option>Morning (9 am – 12 pm)</option><option>Afternoon (12 pm – 3 pm)</option><option>Evening (3 pm – 6 pm)</option><option>Please reply by email</option></select></label>
+          <div class="field field-checkbox"><label class="check-label"><input type="checkbox" name="notify" checked /><span class="custom-check"></span><span>Email me when my ticket is updated</span></label></div>
+        </div>
+        <div class="form-note"><span>◷</span> Tickets are handled during business hours. Keep the ticket reference shown after submission. Email updates will be enabled when TISAKA’s sender address is ready.</div>
+        <div class="modal-actions"><button type="button" class="button button-secondary" data-close="ticket-dialog">Cancel</button><button class="button button-primary" type="submit">Submit ticket <span>→</span></button></div>
+      </form>
+    </dialog>
+
+    <dialog class="modal modal-small" id="login-dialog">
+      <form class="modal-card login-card" id="login-form">
+        <button type="button" class="close-button login-close" data-close="login-dialog" aria-label="Close">×</button>
+        <span class="login-mark"><span class="brand-mark"><span></span><span></span><span></span><span></span></span></span>
+        <div class="section-kicker">WELCOME TO TISAKA</div><h2 id="login-title">Sign in to your space</h2><p id="login-copy">Sign in with your email and password.</p>
+        <label class="field login-name-field hidden" id="signup-name-field"><span>Your name</span><input type="text" id="signup-name" placeholder="Full name" /></label>
+        <label class="field login-email-field"><span>Email address</span><input type="email" id="login-email" required placeholder="you@company.com" /></label>
+        <label class="field" id="password-field"><span>Password</span><input type="password" id="login-password" minlength="12" autocomplete="current-password" required /></label>
+        <label class="field hidden" id="new-password-field"><span>New password</span><input type="password" id="new-password" minlength="12" autocomplete="new-password" /></label>
+        <label class="field hidden" id="code-field"><span>6-digit email code</span><input type="text" id="login-code" inputmode="numeric" maxlength="6" placeholder="000000" /></label>
+        <div class="preview-code hidden" id="preview-code">Preview code: <strong>246810</strong></div>
+        <button class="button button-primary login-submit" id="login-submit" type="submit">Email me a code <span>→</span></button>
+        <small class="login-foot" id="login-foot">New to TISAKA? <button type="button" id="signup-toggle">Create an account</button></small>
+      </form>
+    </dialog>
+
+    <dialog class="modal" id="detail-dialog">
+      <div class="modal-card detail-card"><button type="button" class="close-button detail-close" data-close="detail-dialog" aria-label="Close">×</button><div id="detail-content"></div></div>
+    </dialog>
+
+    <div class="toast" id="toast" role="status"></div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

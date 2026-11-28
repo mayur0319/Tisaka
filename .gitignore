@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.aws-sam/
+.env
+backend/build/
+backend/tisaka-api.zip
