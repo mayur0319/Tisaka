@@ -8,6 +8,9 @@ Parameters:
   ApiArtifactKey:
     Type: String
     Default: _artifacts/tisaka-api.zip
+  CustomerAdminArtifactKey:
+    Type: String
+    Default: _artifacts/tisaka-customer-admin.zip
   AdminEmail:
     Type: String
     Default: info.tisakacv@gmail.com
@@ -15,6 +18,10 @@ Parameters:
     Type: String
     Default: info.tisakacv@gmail.com
     Description: A SES verified email address or domain in this Region.
+  SesTestRecipientEmail:
+    Type: String
+    Default: sabademayur@gmail.com
+    Description: Verified SES recipient allowed for test-environment signup emails.
   OtpPepper:
     Type: String
     NoEcho: true
@@ -51,6 +58,19 @@ Resources:
             - { AttributeName: GSI2SK, KeyType: RANGE }
           Projection: { ProjectionType: ALL }
       TimeToLiveSpecification: { AttributeName: ttl, Enabled: true }
+      SSESpecification: { SSEEnabled: true }
+
+  CustomerRegistryTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: tisaka-customer-registry-v1
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: serialKey, AttributeType: S }
+      KeySchema:
+        - { AttributeName: serialKey, KeyType: HASH }
       SSESpecification: { SSEEnabled: true }
 
   SesSenderIdentity:
@@ -93,7 +113,15 @@ Resources:
                   - !Sub '${TicketTable.Arn}/index/*'
               - Effect: Allow
                 Action: ses:SendEmail
-                Resource: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SesFromEmail}'
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SesFromEmail}'
+                  - !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SesTestRecipientEmail}'
+                Condition:
+                  StringEquals:
+                    ses:FromAddress: !Ref SesFromEmail
+              - Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !GetAtt CustomerRegistryTable.Arn
               - Effect: Allow
                 Action:
                   - logs:CreateLogStream
@@ -117,6 +145,7 @@ Resources:
       Environment:
         Variables:
           TICKETS_TABLE: !Ref TicketTable
+          CUSTOMER_REGISTRY_TABLE: !Ref CustomerRegistryTable
           SES_FROM_EMAIL: !Ref SesFromEmail
           ADMIN_EMAIL: !Ref AdminEmail
           ADMIN_EMAILS: !Ref AdminEmail
@@ -135,6 +164,89 @@ Resources:
         AllowMethods: [GET, POST, PATCH]
         AllowHeaders: [authorization, content-type]
         MaxAge: 600
+
+  CustomerAdminLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    Properties:
+      LogGroupName: /aws/lambda/tisaka-customer-admin-v1
+      RetentionInDays: 7
+
+  CustomerAdminRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: tisaka-customer-admin-role-v1
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: customer-registry-and-logs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:Scan
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt CustomerRegistryTable.Arn
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub '${CustomerAdminLogGroup.Arn}:*'
+
+  CustomerAdminFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: CustomerAdminLogGroup
+    Properties:
+      FunctionName: tisaka-customer-admin-v1
+      Runtime: python3.12
+      Handler: src.app.handler
+      Architectures: [arm64]
+      MemorySize: 256
+      Timeout: 10
+      Role: !GetAtt CustomerAdminRole.Arn
+      Code:
+        S3Bucket: !Ref SiteBucketName
+        S3Key: !Ref CustomerAdminArtifactKey
+      Environment:
+        Variables:
+          CUSTOMER_REGISTRY_TABLE: !Ref CustomerRegistryTable
+          AUTH_API_URL: !GetAtt ApiFunctionUrl.FunctionUrl
+
+  CustomerAdminFunctionUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !GetAtt CustomerAdminFunction.Arn
+      AuthType: NONE
+      InvokeMode: BUFFERED
+      Cors:
+        AllowOrigins:
+          - !Sub 'https://${SiteDistribution.DomainName}'
+        AllowMethods: [GET, POST]
+        AllowHeaders: [authorization, content-type]
+        MaxAge: 600
+
+  CustomerAdminFunctionUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref CustomerAdminFunction
+      Action: lambda:InvokeFunctionUrl
+      Principal: '*'
+      FunctionUrlAuthType: NONE
+
+  CustomerAdminFunctionInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref CustomerAdminFunction
+      Action: lambda:InvokeFunction
+      Principal: '*'
+      InvokedViaFunctionUrl: true
 
   PublicFunctionUrlPermission:
     Type: AWS::Lambda::Permission
@@ -228,6 +340,11 @@ Outputs:
     Value: !GetAtt ApiFunctionUrl.FunctionUrl
   TicketTableName:
     Value: !Ref TicketTable
+  CustomerRegistryTableName:
+    Value: !Ref CustomerRegistryTable
+  CustomerAdminFunctionUrl:
+    Description: Lambda Function URL for admin-only customer onboarding.
+    Value: !GetAtt CustomerAdminFunctionUrl.FunctionUrl
   SesSenderIdentityStatus:
     Description: Verify the SES email identity from the inbox to enable email sending.
     Value: !Ref SesSenderIdentity

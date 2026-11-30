@@ -16,6 +16,7 @@ from botocore.exceptions import ClientError
 
 
 TABLE_NAME = os.environ["TICKETS_TABLE"]
+CUSTOMER_REGISTRY_TABLE_NAME = os.environ["CUSTOMER_REGISTRY_TABLE"]
 SES_FROM_EMAIL = os.environ["SES_FROM_EMAIL"]
 ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "").strip().lower()
 ADMIN_EMAILS = {
@@ -24,13 +25,13 @@ ADMIN_EMAILS = {
     if value.strip()
 }
 OTP_PEPPER = os.environ["OTP_PEPPER"].encode("utf-8")
-ALLOWED_ORIGIN = os.environ.get("ALLOWED_ORIGIN", "https://example.invalid")
 OTP_TTL_SECONDS = 600
 SESSION_TTL_SECONDS = 8 * 60 * 60
 OTP_MAX_ATTEMPTS = 5
 
 dynamodb = boto3.resource("dynamodb")
 table = dynamodb.Table(TABLE_NAME)
+customer_registry = dynamodb.Table(CUSTOMER_REGISTRY_TABLE_NAME)
 ses = boto3.client("ses")
 password_hasher = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1, hash_len=32, salt_len=16, type=Type.ID)
 dummy_password_hash = password_hasher.hash(secrets.token_urlsafe(32))
@@ -38,6 +39,7 @@ dummy_password_hash = password_hasher.hash(secrets.token_urlsafe(32))
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 OTP_RE = re.compile(r"^\d{6}$")
 ALLOWED_STATUSES = {"Open", "In Progress", "Waiting on Customer", "Resolved"}
+ALLOWED_TICKET_CATEGORIES = {"Add-on", "Cloud", "Customization", "GST", "Accounting", "Inventory", "Payroll"}
 
 
 class HttpError(Exception):
@@ -61,9 +63,6 @@ def response(status, body=None):
         "headers": {
             "content-type": "application/json; charset=utf-8",
             "cache-control": "no-store",
-            "access-control-allow-origin": ALLOWED_ORIGIN,
-            "access-control-allow-headers": "authorization,content-type",
-            "access-control-allow-methods": "GET,POST,PATCH,OPTIONS",
         },
         "body": "" if body is None else json.dumps(body, separators=(",", ":"), ensure_ascii=False),
     }
@@ -90,6 +89,16 @@ def clean(value, max_length):
 
 def normalize_email(value):
     return clean(value, 254).casefold()
+
+
+def normalize_serial(value):
+    return re.sub(r"[^A-Za-z0-9]", "", clean(value, 100)).upper()
+
+
+def get_customer_record(serial_key):
+    if not serial_key:
+        return None
+    return customer_registry.get_item(Key={"serialKey": serial_key}, ConsistentRead=True).get("Item")
 
 
 def client_ip(event):
@@ -168,12 +177,17 @@ def user_key(email):
 
 
 def safe_profile(user):
-    return {
+    profile = {
         "email": user["email"],
         "name": user.get("name", ""),
         "role": user.get("role", "customer"),
         "createdAt": user.get("createdAt", ""),
     }
+    if user.get("firmName"):
+        profile["firmName"] = user["firmName"]
+    if user.get("serviceCategories"):
+        profile["serviceCategories"] = user["serviceCategories"]
+    return profile
 
 
 def get_user_record(email):
@@ -220,19 +234,47 @@ def signup_start(event, body):
     email = normalize_email(body.get("email"))
     name = clean(body.get("name"), 120)
     password = body.get("password")
+    serial_key = normalize_serial(body.get("tallySerial"))
     validate_email(email)
     validate_password(password)
     if not name:
         raise HttpError(400, "Enter your name.")
+    if len(serial_key) < 4:
+        raise HttpError(400, "Enter a valid Tally serial number.")
+    customer = get_customer_record(serial_key)
+    if not customer or customer.get("status") != "active":
+        raise HttpError(400, "This Tally serial number is not registered. Contact TiSaKa support to onboard your firm.")
     limit_auth(event, email, "SIGNUP")
     password_hash = password_hasher.hash(password)
     # Keep the response generic to avoid exposing registered addresses.
     if get_user_record(email):
         return response(202, {"message": "If this email can be registered, a code has been sent."})
-    code = create_otp(email, "SIGNUP", {"name": name, "passwordHash": password_hash})
+    code = create_otp(email, "SIGNUP", {"name": name, "passwordHash": password_hash, "tallySerialKey": serial_key})
     try:
         deliver_otp(email, code, "SIGNUP")
-    except Exception:
+    except ClientError as error:
+        error_code = error.response.get("Error", {}).get("Code", "Unknown")
+        error_detail = error.response.get("Error", {}).get("Message", "")
+        denied_resource = re.search(r"resource '([^']+)'", error_detail)
+        denied_resource_arn = denied_resource.group(1) if denied_resource else ""
+        sender_identity_match = denied_resource_arn.endswith(f":identity/{SES_FROM_EMAIL}")
+        recipient_identity_match = denied_resource_arn.endswith(f":identity/{email}")
+        denied_region = denied_resource_arn.split(":")[3] if denied_resource_arn.startswith("arn:") else "unknown"
+        error_detail = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "[email]", error_detail)[:500]
+        print(json.dumps({
+            "event": "signup_email_delivery_failed",
+            "errorCode": error_code,
+            "awsRegion": ses.meta.region_name,
+            "deniedResourceRegion": denied_region,
+            "matchesConfiguredSenderIdentity": sender_identity_match,
+            "matchesSignupRecipientIdentity": recipient_identity_match,
+            "requestId": error.response.get("ResponseMetadata", {}).get("RequestId"),
+            "detail": error_detail,
+        }))
+        table.delete_item(Key={"PK": f"AUTH#{email}", "SK": "OTP#SIGNUP"})
+        raise HttpError(503, "Email delivery is temporarily unavailable. Please try again later.")
+    except Exception as error:
+        print(f"Signup email delivery failed: {type(error).__name__}")
         table.delete_item(Key={"PK": f"AUTH#{email}", "SK": "OTP#SIGNUP"})
         raise HttpError(503, "Email delivery is temporarily unavailable. Please try again later.")
     return response(202, {"message": "If this email can be registered, a code has been sent."})
@@ -309,6 +351,9 @@ def signup_verify(event, body):
     validate_email(email)
     limit_auth(event, email, "SIGNUP_VERIFY")
     challenge = find_valid_challenge(email, "SIGNUP", code)
+    customer = get_customer_record(challenge.get("tallySerialKey", ""))
+    if not customer or customer.get("status") != "active":
+        raise HttpError(400, "This Tally serial number is no longer registered. Contact TiSaKa support.")
     role = "admin" if email in ADMIN_EMAILS else "customer"
     current = now_iso()
     user = {
@@ -318,6 +363,9 @@ def signup_verify(event, body):
         "name": challenge.get("name", ""),
         "passwordHash": challenge["passwordHash"],
         "role": role,
+        "tallySerialKey": customer["serialKey"],
+        "firmName": customer["firmName"],
+        "serviceCategories": customer["serviceCategories"],
         "authVersion": 1,
         "createdAt": current,
         "updatedAt": current,
@@ -466,17 +514,18 @@ def issue_ticket_id():
 def notify_admin(ticket, message_prefix="A new support ticket was created."):
     if not ADMIN_EMAIL:
         return
-    text = "\\n".join(
-        [
+    details = [
             f"{message_prefix} {ticket['id']}",
             f"Subject: {ticket['subject']}",
             f"Customer: {ticket['name']} ({ticket['email']})",
-            f"Company: {ticket['company']}",
+            f"Category: {ticket['category']}",
             f"Phone: {ticket['phone']}",
             f"Tally serial: {ticket['serial']}",
             f"Request: {ticket['description']}",
         ]
-    )
+    if ticket.get("firmName"):
+        details.insert(3, f"Firm: {ticket['firmName']}")
+    text = "\\n".join(details)
     send_email(ADMIN_EMAIL, f"TISAKA ticket {ticket['id']}: {ticket['subject']}", text)
 
 
@@ -486,13 +535,15 @@ def create_ticket(event, body):
     user = get_user(event, required=False)
     name = clean((user or {}).get("name") or body.get("name"), 120)
     email = normalize_email((user or {}).get("email") or body.get("email"))
-    company = clean(body.get("company"), 180)
     phone = clean(body.get("phone"), 40)
     serial = clean(body.get("serial"), 80)
     subject = clean(body.get("subject"), 180)
+    category = clean(body.get("category"), 80)
     description = clean(body.get("description"), 8000)
-    if not name or not EMAIL_RE.fullmatch(email) or not company or not phone or not serial or not subject or not description:
+    if not name or not EMAIL_RE.fullmatch(email) or not phone or not serial or not subject or category not in ALLOWED_TICKET_CATEGORIES or not description:
         raise HttpError(400, "Please complete all required ticket fields with a valid email address.")
+    if user and user.get("role") != "admin" and category not in user.get("serviceCategories", []):
+        raise HttpError(400, "Choose a service registered for your firm.")
     rate_limit("TICKET_EMAIL", email, 3600, 8)
     rate_limit("TICKET_IP", client_ip(event), 60, 3)
     current = now_iso()
@@ -503,11 +554,11 @@ def create_ticket(event, body):
         "id": ticket_id,
         "name": name,
         "email": email,
-        "company": company,
+        "firmName": (user or {}).get("firmName", ""),
         "phone": phone,
         "serial": serial,
         "subject": subject,
-        "category": clean(body.get("category"), 80),
+        "category": category,
         "description": description,
         "callback": clean(body.get("callback"), 100),
         "notifyCustomer": bool(body.get("notify")),
