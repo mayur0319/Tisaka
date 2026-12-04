@@ -59,7 +59,7 @@
             <div>
               <div class="eyebrow"><span class="eyebrow-dot"></span><span id="welcome-eyebrow">CUSTOMER SPACE</span></div>
               <h1 id="page-title">Welcome to TiSaKa support <span class="wave">✳</span></h1>
-              <p class="page-subtitle" id="page-subtitle">Raise a ticket without signing in, or sign in to see your requests.</p>
+              <p class="page-subtitle" id="page-subtitle">Raise a ticket without signing in, or sign in to track and reply on your requests.</p>
             </div>
           </section>
 
@@ -98,14 +98,15 @@
             <form id="firm-form" class="firm-form">
               <label class="field"><span>Firm name <em>*</em></span><input name="firmName" required maxlength="180" placeholder="Customer firm name" /></label>
               <label class="field"><span>Tally serial number <em>*</em></span><input name="serialNumber" required maxlength="100" placeholder="Enter the firm's serial number" /></label>
+              <label class="field"><span>Expiry date <em>*</em></span><input name="expiresOn" type="date" required /></label>
               <fieldset class="service-field"><legend>Services used <em>*</em></legend><div class="service-options">
                 <label><input type="checkbox" name="serviceCategories" value="Add-on"> Add-on</label><label><input type="checkbox" name="serviceCategories" value="Cloud"> Cloud</label><label><input type="checkbox" name="serviceCategories" value="Customization"> Customization</label><label><input type="checkbox" name="serviceCategories" value="GST"> GST</label><label><input type="checkbox" name="serviceCategories" value="Accounting"> Accounting</label><label><input type="checkbox" name="serviceCategories" value="Inventory"> Inventory</label><label><input type="checkbox" name="serviceCategories" value="Payroll"> Payroll</label>
               </div></fieldset>
               <div class="firm-form-actions"><button class="button button-primary" type="submit" id="save-firm">Add firm <span>→</span></button><span id="firm-form-message" role="status"></span></div>
             </form>
             <div class="panel-heading firm-list-heading"><div><div class="section-kicker">REGISTERED CUSTOMERS</div><h2>Firms <span class="heading-count" id="firm-count">00</span></h2></div></div>
-            <div class="ticket-table-wrap"><table class="ticket-table"><thead><tr><th>Firm</th><th>Tally serial number</th><th>Services</th><th>Status</th></tr></thead><tbody id="firm-rows"></tbody></table></div>
-            <div class="empty-state hidden" id="firms-empty"><strong>No firms onboarded</strong><p>Firms added here can create customer accounts with their Tally serial number.</p></div>
+            <div class="ticket-table-wrap"><table class="ticket-table"><thead><tr><th>Firm</th><th>Serial number</th><th>Services</th><th>Expiry</th><th>Status</th></tr></thead><tbody id="firm-rows"></tbody></table></div>
+            <div class="empty-state hidden" id="firms-empty"><strong>No firms onboarded</strong><p>Firms added here can create customer accounts with their registered serial number.</p></div>
           </section>
 
           <section class="quick-help" id="quick-help">
@@ -131,7 +132,7 @@
         <div class="modal-head"><div><div class="section-kicker">WE’RE READY TO HELP</div><h2>Raise a support ticket</h2><p>Share a few details and our team will get back to you.</p></div><button type="button" class="close-button" data-close="ticket-dialog" aria-label="Close">×</button></div>
         <div class="form-grid">
           <label class="trap-field" aria-hidden="true">Leave this field empty<input name="website" autocomplete="off" tabindex="-1" /></label>
-          <label class="field"><span>Tally serial number <em>*</em></span><input required name="serial" placeholder="e.g. 123456789012" /></label>
+          <label class="field"><span>Serial number <em>*</em></span><input required name="serial" placeholder="e.g. 123456789012" /></label>
           <label class="field"><span>Category <em>*</em></span><select required name="category" id="ticket-category"><option value="" disabled selected>Select a category</option><option>Add-on</option><option>Cloud</option><option>Customization</option><option>GST</option><option>Accounting</option><option>Inventory</option><option>Payroll</option></select></label>
           <label class="field"><span>Your name <em>*</em></span><input required name="name" id="ticket-name" placeholder="Full name" /></label>
           <label class="field"><span>Phone number <em>*</em></span><input required name="phone" type="tel" placeholder="+91 00000 00000" /></label>
@@ -141,7 +142,7 @@
           <label class="field"><span>When should we call you?</span><select name="callback"><option>Any time during business hours</option><option>Morning (9 am – 12 pm)</option><option>Afternoon (12 pm – 3 pm)</option><option>Evening (3 pm – 6 pm)</option><option>Please reply by email</option></select></label>
           <div class="field field-checkbox"><label class="check-label"><input type="checkbox" name="notify" checked /><span class="custom-check"></span><span>Email me when my ticket is updated</span></label></div>
         </div>
-        <div class="form-note"><span>◷</span> Tickets are handled during business hours. Keep the ticket reference shown after submission. Email updates will be enabled when TiSaKa’s sender address is ready.</div>
+        <div class="form-note"><span>◷</span> You can raise a ticket without signing in. Sign in later with the same email to track comments and updates.</div>
         <div class="modal-actions"><button type="button" class="button button-secondary" data-close="ticket-dialog">Cancel</button><button class="button button-primary" type="submit">Submit ticket <span>→</span></button></div>
       </form>
     </dialog>
@@ -152,7 +153,7 @@
         <span class="login-mark"><span class="brand-mark"><span></span><span></span><span></span><span></span></span></span>
         <div class="section-kicker">WELCOME TO TiSaKa</div><h2 id="login-title">Sign in to your space</h2><p id="login-copy">Sign in with your email and password.</p>
         <label class="field login-name-field hidden" id="signup-name-field"><span>Your name</span><input type="text" id="signup-name" placeholder="Full name" /></label>
-        <label class="field login-name-field hidden" id="signup-serial-field"><span>Firm Tally serial number</span><input type="text" id="signup-serial" placeholder="Enter your firm's registered serial number" /></label>
+        <label class="field login-name-field hidden" id="signup-serial-field"><span>Firm serial number</span><input type="text" id="signup-serial" placeholder="Enter your firm's registered serial number" /></label>
         <label class="field login-email-field"><span>Email address</span><input type="email" id="login-email" required placeholder="you@company.com" /></label>
         <label class="field" id="password-field"><span>Password</span><input type="password" id="login-password" minlength="12" autocomplete="current-password" required /></label>
         <label class="field hidden" id="new-password-field"><span>New password</span><input type="password" id="new-password" minlength="12" autocomplete="new-password" /></label>
@@ -166,6 +167,36 @@
 
     <dialog class="modal" id="detail-dialog">
       <div class="modal-card detail-card"><button type="button" class="close-button detail-close" data-close="detail-dialog" aria-label="Close">×</button><div id="detail-content"></div></div>
+    </dialog>
+
+    <dialog class="modal modal-small" id="ticket-success-dialog">
+      <div class="modal-card success-card">
+        <button type="button" class="close-button login-close" data-close="ticket-success-dialog" aria-label="Close">×</button>
+        <div class="success-mark" aria-hidden="true">✓</div>
+        <div class="section-kicker">TICKET CREATED</div>
+        <h2>Your request is in</h2>
+        <p>Save this ticket number for your records. A confirmation email with the full details has also been sent.</p>
+        <div class="ticket-ref-box">
+          <span class="ticket-ref-label">Ticket number</span>
+          <strong id="created-ticket-id">TSK-0-0000</strong>
+          <button class="button button-secondary" type="button" id="copy-ticket-id">Copy</button>
+        </div>
+        <div class="modal-actions"><button class="button button-primary" type="button" data-close="ticket-success-dialog">Done</button></div>
+      </div>
+    </dialog>
+
+    <dialog class="modal modal-small" id="service-expired-dialog">
+      <div class="modal-card success-card">
+        <button type="button" class="close-button login-close" data-close="service-expired-dialog" aria-label="Close">×</button>
+        <div class="expired-mark" aria-hidden="true">!</div>
+        <div class="section-kicker">SERVICE EXPIRED</div>
+        <h2>Ticket can’t be created</h2>
+        <p id="service-expired-message">Your service has expired. Please contact TiSaKa support to renew before raising a ticket.</p>
+        <div class="modal-actions">
+          <a class="button button-secondary" href="mailto:info.tisakacv@gmail.com">Contact support</a>
+          <button class="button button-primary" type="button" data-close="service-expired-dialog">OK</button>
+        </div>
+      </div>
     </dialog>
 
     <div class="toast" id="toast" role="status"></div>

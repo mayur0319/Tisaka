@@ -76,12 +76,28 @@ def require_admin(event):
     return profile
 
 
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def parse_expiry(value):
+    raw = clean(value, 10)
+    if not raw:
+        return ""
+    if not DATE_RE.fullmatch(raw):
+        raise ApiError(400, "Enter expiry as a valid date.")
+    try:
+        datetime.strptime(raw, "%Y-%m-%d")
+    except ValueError as exc:
+        raise ApiError(400, "Enter expiry as a valid date.") from exc
+    return raw
+
+
 def list_firms():
     paginator = table.meta.client.get_paginator("scan")
     items = []
     for page in paginator.paginate(
         TableName=TABLE_NAME,
-        ProjectionExpression="#key, serialNumber, firmName, serviceCategories, #status, createdAt",
+        ProjectionExpression="#key, serialNumber, firmName, serviceCategories, #status, createdAt, expiresOn",
         ExpressionAttributeNames={"#key": "serialKey", "#status": "status"},
     ):
         items.extend(page.get("Items", []))
@@ -93,6 +109,7 @@ def create_firm(body, admin):
     firm_name = clean(body.get("firmName"), 180)
     serial_number = clean(body.get("serialNumber"), 100)
     serial_key = normalize_serial(serial_number)
+    expires_on = parse_expiry(body.get("expiresOn"))
     supplied = body.get("serviceCategories")
     if not isinstance(supplied, list):
         supplied = []
@@ -101,6 +118,8 @@ def create_firm(body, admin):
         raise ApiError(400, "Enter the firm name.")
     if len(serial_key) < 4:
         raise ApiError(400, "Enter a valid Tally serial number.")
+    if not expires_on:
+        raise ApiError(400, "Enter the customer expiry date.")
     if not categories:
         raise ApiError(400, "Select at least one service category.")
     current = now_iso()
@@ -109,6 +128,7 @@ def create_firm(body, admin):
         "serialNumber": serial_number,
         "firmName": firm_name,
         "serviceCategories": categories,
+        "expiresOn": expires_on,
         "status": "active",
         "createdAt": current,
         "updatedAt": current,

@@ -63,10 +63,30 @@ async function adminApiRequest(path, options = {}) {
   return payload;
 }
 
+function formatExpiry(value) {
+  if (!value) return "—";
+  const date = new Date(`${value}T00:00:00`);
+  if (Number.isNaN(date.getTime())) return escapeHtml(value);
+  return date.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+}
+
+function firmStatusLabel(firm) {
+  const expiresOn = firm.expiresOn;
+  if (expiresOn) {
+    const expiry = new Date(`${expiresOn}T23:59:59`);
+    if (!Number.isNaN(expiry.getTime()) && expiry.getTime() < Date.now()) return "expired";
+  }
+  return firm.status || "active";
+}
+
 async function loadFirms() {
   const { firms = [] } = await adminApiRequest("/firms");
   $("#firm-count").textContent = String(firms.length).padStart(2, "0");
-  $("#firm-rows").innerHTML = firms.map((firm) => `<tr><td class="ticket-subject">${escapeHtml(firm.firmName)}</td><td>${escapeHtml(firm.serialNumber)}</td><td>${(firm.serviceCategories || []).map(escapeHtml).join(", ")}</td><td><span class="status-pill status-closed">${escapeHtml(firm.status)}</span></td></tr>`).join("");
+  $("#firm-rows").innerHTML = firms.map((firm) => {
+    const status = firmStatusLabel(firm);
+    const statusClassName = status === "expired" ? "status-pending" : "status-closed";
+    return `<tr><td class="ticket-subject">${escapeHtml(firm.firmName)}</td><td>${escapeHtml(firm.serialNumber)}</td><td>${(firm.serviceCategories || []).map(escapeHtml).join(", ")}</td><td>${formatExpiry(firm.expiresOn)}</td><td><span class="status-pill ${statusClassName}">${escapeHtml(status)}</span></td></tr>`;
+  }).join("");
   $("#firms-empty").classList.toggle("hidden", firms.length > 0);
   $(".customer-admin .ticket-table-wrap").classList.toggle("hidden", firms.length === 0);
 }
@@ -77,7 +97,7 @@ function showPage(page) {
   $("#customers-panel").classList.toggle("hidden", page !== "customers");
   $("#welcome-eyebrow").textContent = page === "customers" ? "SUPPORT TEAM WORKSPACE" : currentRole === "agent" ? "SUPPORT TEAM WORKSPACE" : "CUSTOMER SPACE";
   $("#page-title").innerHTML = page === "customers" ? 'Customer firms <span class="wave">✳</span>' : currentRole === "agent" ? `Good ${greetingForCurrentTime()}, TiSaKa support team <span class="wave">✳</span>` : `Good ${greetingForCurrentTime()}, ${escapeHtml(currentUser?.name?.split(/\s+/)[0] || "there")} <span class="wave">✳</span>`;
-  $("#page-subtitle").textContent = page === "customers" ? "Register each firm's Tally serial number and services before users sign up." : page === "tickets" ? "Review your support requests and their latest updates." : currentRole === "agent" ? "Here’s what needs your attention across the support queue." : currentUser ? "Your support, all in one place. What can we help you with today?" : "Raise a ticket without signing in, or sign in to see your requests.";
+  $("#page-subtitle").textContent = page === "customers" ? "Register each firm’s serial number, services, and expiry before users sign up." : page === "tickets" ? "Review your support requests and their latest updates." : currentRole === "agent" ? "Here’s what needs your attention across the support queue." : currentUser ? "Your support, all in one place. What can we help you with today?" : "Raise a ticket without signing in, or sign in to see your requests.";
   $("#crumb-current").textContent = page === "customers" ? "Customers" : page === "tickets" ? "Tickets" : "Overview";
   $$('[data-page]').forEach((item) => item.classList.toggle("active", item.dataset.page === page));
   if (page === "customers") loadFirms().catch((error) => toast(error.message));
@@ -168,12 +188,14 @@ function setRole(role) {
   }
   currentRole = role;
   $("#customers-nav").classList.toggle("hidden", !currentUser?.isAdmin);
+  $("#new-ticket").classList.toggle("hidden", Boolean(currentUser?.isAdmin));
+  if (currentUser?.isAdmin) $("#ticket-dialog").close();
   document.body.classList.toggle("role-agent", role === "agent");
   $("#welcome-eyebrow").textContent = role === "agent" ? "SUPPORT TEAM WORKSPACE" : "CUSTOMER SPACE";
   const firstName = currentUser?.name?.split(/\s+/)[0] || currentUser?.email?.split("@")[0] || "there";
   const greeting = greetingForCurrentTime();
   $("#page-title").innerHTML = role === "agent" ? `Good ${greeting}, TiSaKa support team <span class="wave">✳</span>` : currentUser ? `Good ${greeting}, ${escapeHtml(firstName)} <span class="wave">✳</span>` : 'Welcome to TiSaKa support <span class="wave">✳</span>';
-  $("#page-subtitle").textContent = role === "agent" ? "Here’s what needs your attention across the support queue." : currentUser ? "Your support, all in one place. What can we help you with today?" : "Raise a ticket without signing in, or sign in to see your requests.";
+  $("#page-subtitle").textContent = role === "agent" ? "Here’s what needs your attention across the support queue." : currentUser ? "View your tickets, read comments, and add updates anytime." : "Raise a ticket without signing in, or sign in to track and reply on your requests.";
   $("#profile-name").textContent = role === "agent" ? "TiSaKa Support" : currentUser?.name || "Guest";
   $("#profile-email").textContent = role === "agent" ? "support team" : currentUser?.email || "Not signed in";
   const initials = role === "agent" ? "TS" : userInitials(currentUser);
@@ -215,10 +237,15 @@ async function finishSignIn(payload) {
   $("#role-select").value = currentUser.isAdmin ? "agent" : "customer";
   $("#ticket-email").value = currentUser.email;
   $("#ticket-name").value = currentUser.name;
+  if (currentUser.tallySerialKey) {
+    const serialInput = $('#ticket-form [name="serial"]');
+    if (serialInput) serialInput.value = currentUser.tallySerialKey;
+  }
   setTicketCategories();
   setRole(currentUser.isAdmin ? "agent" : "customer");
   try { await loadTickets(); } catch (error) { toast(error.message); }
   $("#login-dialog").close();
+  if (!currentUser.isAdmin) showPage("tickets");
   toast("You’re signed in securely.");
 }
 
@@ -264,32 +291,72 @@ function showCodeStep(copy, title, buttonText) {
   $("#login-submit").innerHTML = `${buttonText} <span>→</span>`; $("#login-code").value = ""; $("#login-code").focus();
 }
 
+function renderConversation(messages) {
+  if (!messages.length) {
+    return `<div class="thread-empty">No comments yet. Add a comment below to continue this ticket.</div>`;
+  }
+  return `<div class="thread-list">${messages.map((message) => {
+    const roleLabel = message.authorRole === "support" ? "TiSaKa Support" : "You";
+    const roleClass = message.authorRole === "support" ? "thread-support" : "thread-customer";
+    const name = message.authorName || roleLabel;
+    return `<div class="thread-message ${roleClass}"><div class="thread-message-head"><strong>${escapeHtml(name)}</strong><span>${escapeHtml(message.authorRole === "support" ? "Support" : "Customer")}</span><small>${escapeHtml(displayUpdate(message))}</small></div><p>${escapeHtml(message.message)}</p></div>`;
+  }).join("")}</div>`;
+}
+
 async function openTicket(id) {
-  const ticket = tickets.find((item) => item.id === id);
-  if (!ticket) return;
+  let ticket = tickets.find((item) => item.id === id);
+  if (!ticket && !(realMode && currentUser)) return;
   let messages = [];
   if (realMode && currentUser) {
-    try { messages = (await apiRequest(`/tickets/${encodeURIComponent(id)}/messages`)).messages || []; }
-    catch (error) { toast(error.message); return; }
+    try {
+      const result = await apiRequest(`/tickets/${encodeURIComponent(id)}/messages`);
+      messages = result.messages || [];
+      if (result.ticket) {
+        ticket = result.ticket;
+        const index = tickets.findIndex((item) => item.id === id);
+        if (index >= 0) tickets[index] = { ...tickets[index], ...ticket };
+        else tickets.unshift(ticket);
+      }
+    } catch (error) {
+      toast(error.message);
+      return;
+    }
   }
-  const initialMessage = ticket.description || ticket.detail || "Our support team will review your request and follow up by email.";
-  const thread = messages.map((message) => `<div class="thread-message"><strong>${escapeHtml(message.authorName || (message.authorRole === "support" ? "TiSaKa Support" : "Customer"))}</strong><small>${escapeHtml(displayUpdate(message))}</small><p>${escapeHtml(message.message)}</p></div>`).join("");
+  if (!ticket) return;
+  const resolved = isResolved(ticket);
   const categoryMeta = ticket.category ? `${escapeHtml(ticket.category)} · ` : "";
-  $("#detail-content").innerHTML = `<div class="section-kicker">TICKET ${escapeHtml(ticket.id)}</div><h2 class="detail-title">${escapeHtml(ticket.subject)}</h2><div class="detail-meta">${categoryMeta}Updated ${escapeHtml(displayUpdate(ticket))}</div><div style="margin-top:14px"><span class="status-pill ${statusClass(ticket.status)}">${escapeHtml(ticket.status)}</span></div><div class="detail-block"><strong>YOUR REQUEST</strong>${escapeHtml(initialMessage)}</div>${thread ? `<div class="thread-list">${thread}</div>` : ""}${realMode && currentUser ? `<form class="reply-form" id="reply-form"><label class="field"><span>Reply to this ticket</span><textarea name="message" rows="3" required placeholder="Write a reply…"></textarea></label><button class="button button-primary" type="submit">Send reply <span>→</span></button></form>` : ""}${currentRole === "agent" ? `<div class="modal-actions"><button class="button button-secondary" id="mark-pending">Waiting on customer</button><button class="button button-primary" id="mark-resolved">Mark resolved ✓</button></div>` : ""}`;
+  const commentForm = realMode && currentUser && !resolved
+    ? `<form class="reply-form" id="reply-form"><label class="field"><span>Add a comment</span><textarea name="message" rows="3" required placeholder="Share an update or ask a follow-up question…"></textarea></label><button class="button button-primary" type="submit">Post comment <span>→</span></button></form>`
+    : resolved
+      ? `<div class="thread-empty">This ticket is resolved. Raise a new ticket if you need more help.</div>`
+      : "";
+  const agentActions = currentRole === "agent"
+    ? `<div class="modal-actions"><button class="button button-secondary" id="mark-pending" type="button">Waiting on customer</button><button class="button button-primary" id="mark-resolved" type="button">Mark resolved ✓</button></div>`
+    : "";
+  $("#detail-content").innerHTML = `<div class="section-kicker">TICKET ${escapeHtml(ticket.id)}</div><h2 class="detail-title">${escapeHtml(ticket.subject)}</h2><div class="detail-meta">${categoryMeta}Updated ${escapeHtml(displayUpdate(ticket))}</div><div style="margin-top:14px"><span class="status-pill ${statusClass(ticket.status)}">${escapeHtml(displayStatus(ticket.status))}</span></div><div class="detail-block"><strong>CONVERSATION</strong>${renderConversation(messages)}</div>${commentForm}${agentActions}`;
   $("#detail-dialog").showModal();
-  const resolve = $("#mark-resolved");
-  const pending = $("#mark-pending");
-  if (resolve) resolve.addEventListener("click", () => updateTicket(id, "Resolved"));
-  if (pending) pending.addEventListener("click", () => updateTicket(id, "Waiting on Customer"));
+  $("#mark-resolved")?.addEventListener("click", () => updateTicket(id, "Resolved"));
+  $("#mark-pending")?.addEventListener("click", () => updateTicket(id, "Waiting on Customer"));
   $("#reply-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
+    const submit = event.currentTarget.querySelector('button[type="submit"]');
     const form = new FormData(event.currentTarget);
+    submit.disabled = true;
     try {
-      await apiRequest(`/tickets/${encodeURIComponent(id)}/messages`, { method: "POST", body: JSON.stringify({ message: form.get("message") }) });
-      $("#detail-dialog").close();
+      const result = await apiRequest(`/tickets/${encodeURIComponent(id)}/messages`, { method: "POST", body: JSON.stringify({ message: form.get("message") }) });
+      const local = tickets.find((item) => item.id === id);
+      if (local) {
+        local.status = result.status || local.status;
+        local.updated = "Just now";
+        local.updatedAt = result.createdAt || local.updatedAt;
+      }
       await openTicket(id);
-      toast("Reply sent");
-    } catch (error) { toast(error.message); }
+      if (realMode) await loadTickets();
+      toast(currentRole === "agent" ? "Reply sent to customer" : "Comment added");
+    } catch (error) {
+      toast(error.message);
+      submit.disabled = false;
+    }
   });
 }
 
@@ -366,42 +433,90 @@ $("#sign-in-button").addEventListener("click", async () => {
     $("#ticket-email").value = "";
     $("#ticket-name").value = "";
     setRole("customer");
+    $("#new-ticket").classList.remove("hidden");
     $("#customers-panel").classList.add("hidden");
     $("#hero-banner").classList.remove("hidden");
     $("#quick-help").classList.remove("hidden");
     $(".page-footer").classList.remove("hidden");
     $$('[data-page]').forEach((item) => item.classList.toggle("active", item.dataset.page === "overview"));
     $("#page-title").innerHTML = 'Welcome to TiSaKa support <span class="wave">✳</span>';
-    $("#page-subtitle").textContent = "Raise a ticket without signing in, or sign in to see your requests.";
+    $("#page-subtitle").textContent = "Raise a ticket without signing in, or sign in to track and reply on your requests.";
     toast("You’re signed out.");
   } catch (error) { toast(error.message); }
 });
-$("#new-ticket").addEventListener("click", () => $("#ticket-dialog").showModal());
+function showTicketSuccess(ticketId) {
+  $("#created-ticket-id").textContent = ticketId;
+  $("#copy-ticket-id").textContent = "Copy";
+  $("#ticket-success-dialog").showModal();
+}
+
+function isServiceExpiredError(message) {
+  return /service has expired|service is not active/i.test(String(message || ""));
+}
+
+function showServiceExpired(message) {
+  $("#service-expired-message").textContent = message || "Your service has expired. Please contact TiSaKa support to renew before raising a ticket.";
+  $("#ticket-dialog").close();
+  $("#service-expired-dialog").showModal();
+}
+
+async function copyTicketId() {
+  const ticketId = $("#created-ticket-id").textContent.trim();
+  try {
+    await navigator.clipboard.writeText(ticketId);
+    $("#copy-ticket-id").textContent = "Copied";
+    toast("Ticket number copied");
+  } catch {
+    toast("Could not copy automatically. Please copy the ticket number manually.");
+  }
+}
+
+$("#new-ticket").addEventListener("click", () => {
+  if (currentUser?.isAdmin) {
+    toast("Support team accounts manage the queue and cannot raise tickets.");
+    return;
+  }
+  $("#ticket-email").value = currentUser?.email || "";
+  $("#ticket-name").value = currentUser?.name || "";
+  if (currentUser?.tallySerialKey) $('#ticket-form [name="serial"]').value = currentUser.tallySerialKey;
+  $("#ticket-dialog").showModal();
+});
+$("#copy-ticket-id").addEventListener("click", () => { copyTicketId().catch(() => {}); });
 $("#ticket-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = new FormData(event.currentTarget);
   if (realMode) {
     const payload = Object.fromEntries(form.entries());
     payload.notify = form.get("notify") === "on";
+    if (currentUser) {
+      payload.email = currentUser.email;
+      payload.name = currentUser.name || payload.name;
+    }
     try {
       const created = await apiRequest("/tickets", { method: "POST", body: JSON.stringify(payload) });
       event.currentTarget.reset();
       $("#ticket-dialog").close();
       currentFilter = "all";
       $$(".filter-tab").forEach((tab) => tab.classList.toggle("active", tab.dataset.filter === "all"));
-      if (currentUser) await loadTickets();
-      toast(`Ticket ${created.ticketId} submitted${currentUser ? "." : ". Save this reference; guest tracking is not available."}`);
-    } catch (error) { toast(error.message); }
+      if (currentUser) {
+        await loadTickets();
+        showPage("tickets");
+      }
+      showTicketSuccess(created.ticketId);
+    } catch (error) {
+      if (isServiceExpiredError(error.message)) showServiceExpired(error.message);
+      else toast(error.message);
+    }
     return;
   }
-  const id = `TSK-${1050 + tickets.length}`;
-  tickets.unshift({ id, subject: form.get("subject"), category: form.get("category"), updated: "Just now", status: "In Progress", detail: form.get("description") });
+  const id = `TSK-${tickets.length + 1}-${new Date().getFullYear()}`;
+  tickets.unshift({ id, subject: form.get("subject"), category: form.get("category"), updated: "Just now", status: "Open", description: form.get("description") });
   event.currentTarget.reset();
   $("#ticket-dialog").close();
   currentFilter = "all";
   $$(".filter-tab").forEach((tab) => tab.classList.toggle("active", tab.dataset.filter === "all"));
   renderTickets();
-  toast(`Ticket ${id} created. (Preview only)`);
+  showTicketSuccess(id);
 });
 
 $("#login-form").addEventListener("submit", async (event) => {
@@ -422,9 +537,9 @@ $("#firm-form").addEventListener("submit", async (event) => {
   const message = $("#firm-form-message");
   submit.disabled = true; message.textContent = "";
   try {
-    await adminApiRequest("/firms", { method: "POST", body: JSON.stringify({ firmName: form.get("firmName"), serialNumber: form.get("serialNumber"), serviceCategories: form.getAll("serviceCategories") }) });
+    await adminApiRequest("/firms", { method: "POST", body: JSON.stringify({ firmName: form.get("firmName"), serialNumber: form.get("serialNumber"), expiresOn: form.get("expiresOn"), serviceCategories: form.getAll("serviceCategories") }) });
     formElement.reset();
-    message.textContent = "Firm added. Its users can now sign up with this serial number.";
+    message.textContent = "Firm added. Its users can now sign up with this serial number until the expiry date.";
     await loadFirms();
   } catch (error) { message.textContent = error.message; }
   finally { submit.disabled = false; }
@@ -470,7 +585,7 @@ async function initializePortal() {
     $("#profile-name").textContent = "Guest";
     $("#profile-email").textContent = "Not signed in";
     $("#page-title").innerHTML = 'Welcome to TiSaKa support <span class="wave">✳</span>';
-    $("#page-subtitle").textContent = "Raise a ticket without signing in, or sign in to see your requests.";
+    $("#page-subtitle").textContent = "Raise a ticket without signing in, or sign in to track and reply on your requests.";
     renderTickets();
     const token = sessionStorage.getItem("tisaka-session");
     if (token) {
@@ -482,7 +597,9 @@ async function initializePortal() {
         $("#sign-in-button").textContent = "Sign out";
         $(".role-switch").classList.toggle("hidden", !currentUser.isAdmin);
         $("#role-select").value = currentUser.isAdmin ? "agent" : "customer";
-        setRole(currentUser.isAdmin ? "agent" : "customer"); await loadTickets();
+        setRole(currentUser.isAdmin ? "agent" : "customer");
+        await loadTickets();
+        if (!currentUser.isAdmin) showPage("tickets");
       } catch { sessionStorage.removeItem("tisaka-session"); currentUser = null; }
     }
   } finally {
