@@ -88,7 +88,17 @@
               <div><div class="section-kicker">YOUR SUPPORT ACTIVITY</div><h2 id="ticket-heading">Recent tickets <span class="heading-count" id="ticket-total">00</span></h2></div>
               <div class="panel-controls"><div class="filter-tabs" id="filter-tabs"><button class="filter-tab active" data-filter="all">All</button><button class="filter-tab" data-filter="open">Open</button><button class="filter-tab" data-filter="closed">Resolved</button></div><button class="text-link" id="view-all">View all <span>→</span></button></div>
             </div>
-            <div class="ticket-table-wrap"><table class="ticket-table"><thead><tr><th>Ticket</th><th>Subject</th><th>Last update</th><th>Status</th><th></th></tr></thead><tbody id="ticket-rows"></tbody></table></div>
+            <form class="ticket-search" id="ticket-search" autocomplete="off">
+              <label class="field"><span>Ticket ID</span><input name="ticketId" id="search-ticket-id" placeholder="TSK-1-2026" /></label>
+              <label class="field"><span>Firm</span><input name="firm" id="search-firm" placeholder="Firm name" /></label>
+              <label class="field"><span>Serial</span><input name="serial" id="search-serial" placeholder="Serial number" /></label>
+              <label class="field"><span>Category</span><select name="category" id="search-category"><option value="">All categories</option><option>Add-on</option><option>Cloud</option><option>Customization</option><option>GST</option><option>Accounting</option><option>Inventory</option><option>Payroll</option></select></label>
+              <label class="field"><span>From date</span><input name="dateFrom" id="search-date-from" type="date" /></label>
+              <label class="field"><span>To date</span><input name="dateTo" id="search-date-to" type="date" /></label>
+              <label class="field" id="search-assignee-field"><span>Assignee</span><input name="assignee" id="search-assignee" placeholder="Assignee email" /></label>
+              <div class="ticket-search-actions"><button class="button button-secondary" type="button" id="clear-ticket-search">Clear</button></div>
+            </form>
+            <div class="ticket-table-wrap"><table class="ticket-table"><thead><tr><th>Ticket</th><th>Subject</th><th>Firm / Serial</th><th>Last update</th><th>Status</th><th></th></tr></thead><tbody id="ticket-rows"></tbody></table></div>
             <div class="empty-state hidden" id="empty-state"><div class="empty-icon">▤</div><strong>No tickets here yet</strong><p>When you raise a ticket, you’ll see it right here.</p></div>
             <div class="panel-footer"><span><span class="footer-lock">◉</span> Your support history is private to you</span><button class="text-link" id="footer-all">Go to tickets <span>→</span></button></div>
           </section>

@@ -6,7 +6,7 @@ import os
 import re
 import secrets
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import boto3
 from argon2 import PasswordHasher, Type
@@ -416,48 +416,53 @@ def signup_verify(event, body):
     customer = get_customer_record(challenge.get("tallySerialKey", ""))
     if not customer_is_active(customer):
         raise HttpError(400, "This serial number is no longer registered or has expired. Contact TiSaKa support.")
+    if get_user_record(email):
+        raise HttpError(409, "An account with this email already exists. Please sign in.")
     role = "admin" if email in ADMIN_EMAILS else "customer"
     current = now_iso()
     user = {
         "PK": f"USER#{email}",
         "SK": "PROFILE",
         "email": email,
-        "name": challenge.get("name", ""),
+        "name": clean(challenge.get("name"), 120) or email.split("@")[0],
         "passwordHash": challenge["passwordHash"],
         "role": role,
-        "tallySerialKey": customer["serialKey"],
-        "firmName": customer["firmName"],
-        "serviceCategories": customer["serviceCategories"],
+        "tallySerialKey": str(customer["serialKey"]),
+        "firmName": clean(customer.get("firmName"), 180) or "Customer firm",
+        "serviceCategories": _plain_string_list(customer.get("serviceCategories")),
         "authVersion": 1,
         "createdAt": current,
         "updatedAt": current,
     }
     try:
-        table.meta.client.transact_write_items(
-            TransactItems=[
-                {
-                    "Put": {
-                        "TableName": TABLE_NAME,
-                        "Item": _ddb_item(user),
-                        "ConditionExpression": "attribute_not_exists(PK)",
-                    }
-                },
-                {
-                    "Delete": {
-                        "TableName": TABLE_NAME,
-                        "Key": _ddb_item({"PK": f"AUTH#{email}", "SK": "OTP#SIGNUP"}),
-                        "ConditionExpression": "codeDigest = :digest AND expiresAt > :now AND attempts < :max",
-                        "ExpressionAttributeValues": _ddb_item(
-                            {":digest": challenge["codeDigest"], ":now": now_epoch(), ":max": OTP_MAX_ATTEMPTS}
-                        ),
-                    }
-                },
-            ]
+        table.put_item(Item=user, ConditionExpression="attribute_not_exists(PK)")
+    except ClientError as error:
+        code_name = error.response.get("Error", {}).get("Code", "")
+        if code_name == "ConditionalCheckFailedException":
+            raise HttpError(409, "An account with this email already exists. Please sign in.")
+        print(json.dumps({
+            "event": "signup_user_put_failed",
+            "errorCode": code_name,
+            "errorMessage": error.response.get("Error", {}).get("Message", "")[:300],
+        }))
+        raise
+    try:
+        table.delete_item(
+            Key={"PK": f"AUTH#{email}", "SK": "OTP#SIGNUP"},
+            ConditionExpression="codeDigest = :digest AND expiresAt > :now AND attempts < :max",
+            ExpressionAttributeValues={
+                ":digest": challenge["codeDigest"],
+                ":now": now_epoch(),
+                ":max": OTP_MAX_ATTEMPTS,
+            },
         )
     except ClientError as error:
-        if error.response.get("Error", {}).get("Code") == "TransactionCanceledException":
-            raise HttpError(409, "This account could not be created. Please start signup again.")
-        raise
+        print(json.dumps({
+            "event": "signup_otp_delete_failed",
+            "errorCode": error.response.get("Error", {}).get("Code", ""),
+            "errorMessage": error.response.get("Error", {}).get("Message", "")[:300],
+        }))
+        # User profile is already created; continue so verification still succeeds.
     token = create_session(user)
     return response(201, {"token": token, "user": safe_profile(user)})
 
@@ -542,9 +547,26 @@ def reset_verify(event, body):
 
 def _ddb_item(value):
     from boto3.dynamodb.types import TypeSerializer
+    from decimal import Decimal
 
     serializer = TypeSerializer()
-    return {key: serializer.serialize(item) for key, item in value.items()}
+
+    def normalize(item):
+        if isinstance(item, float):
+            return Decimal(str(item))
+        if isinstance(item, dict):
+            return {key: normalize(val) for key, val in item.items() if val != ""}
+        if isinstance(item, list):
+            return [normalize(val) for val in item]
+        return item
+
+    return {key: serializer.serialize(normalize(item)) for key, item in value.items() if item != ""}
+
+
+def _plain_string_list(value):
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in value if str(item).strip()]
 
 
 def get_user(event, required=True):
@@ -703,6 +725,132 @@ def notify_customer_reply(ticket, message, author_name):
     send_email(ticket["email"], f"Update on TiSaKa ticket {ticket['id']}", text, html)
 
 
+def notify_status_change(ticket, old_status, new_status):
+    if not new_status or old_status == new_status:
+        return
+    intro = f"Ticket {ticket['id']} status changed from {old_status or 'Unknown'} to {new_status}."
+    extra = [f"Previous status: {old_status or 'Unknown'}", f"New status: {new_status}"]
+    if ticket.get("assignee"):
+        extra.append(f"Assignee: {ticket['assignee']}")
+    try:
+        notify_admin(ticket, intro, extra_lines=extra, heading="Ticket status updated")
+    except Exception as error:
+        print(json.dumps({"event": "admin_status_email_failed", "ticketId": ticket.get("id"), "errorType": type(error).__name__}))
+    if ticket.get("notifyCustomer", True) and ticket.get("email"):
+        text = (
+            f"Your TiSaKa ticket {ticket['id']} was updated.\n\n"
+            f"Subject: {ticket['subject']}\n"
+            f"Status: {old_status or 'Unknown'} → {new_status}\n\n"
+            "Sign in to the TiSaKa support portal to view the latest details."
+        )
+        html = (
+            "<div style='font-family:Arial,sans-serif;color:#173b5a'>"
+            f"<p>Your ticket <strong>{html_escape(ticket['id'])}</strong> status was updated.</p>"
+            f"<p><strong>Subject:</strong> {html_escape(ticket['subject'])}</p>"
+            f"<p><strong>Status:</strong> {html_escape(old_status or 'Unknown')} → <strong>{html_escape(new_status)}</strong></p>"
+            "<p>Sign in to the TiSaKa support portal for the full conversation.</p>"
+            "</div>"
+        )
+        try:
+            send_email(ticket["email"], f"TiSaKa ticket {ticket['id']} status: {new_status}", text, html)
+        except Exception as error:
+            print(json.dumps({"event": "customer_status_email_failed", "ticketId": ticket.get("id"), "errorType": type(error).__name__}))
+
+
+def firm_users_for_serial(serial_key):
+    users = []
+    scan_kwargs = {
+        "FilterExpression": "SK = :profile AND tallySerialKey = :serial",
+        "ExpressionAttributeValues": {":profile": "PROFILE", ":serial": serial_key},
+        "ProjectionExpression": "email, #name, tallySerialKey",
+        "ExpressionAttributeNames": {"#name": "name"},
+    }
+    while True:
+        page = table.scan(**scan_kwargs)
+        users.extend(page.get("Items", []))
+        last_key = page.get("LastEvaluatedKey")
+        if not last_key:
+            break
+        scan_kwargs["ExclusiveStartKey"] = last_key
+    return users
+
+
+def run_expiry_reminders():
+    target = (datetime.now(timezone.utc).date() + timedelta(days=10)).isoformat()
+    reminded = []
+    scan_kwargs = {
+        "FilterExpression": "expiresOn = :target AND #status = :active",
+        "ExpressionAttributeNames": {"#status": "status"},
+        "ExpressionAttributeValues": {":target": target, ":active": "active"},
+    }
+    while True:
+        page = customer_registry.scan(**scan_kwargs)
+        for firm in page.get("Items", []):
+            if firm.get("expiryReminderFor") == target:
+                continue
+            firm_name = firm.get("firmName", "Customer firm")
+            serial = firm.get("serialNumber") or firm.get("serialKey", "")
+            expires_on = firm.get("expiresOn", target)
+            admin_text = (
+                f"Customer service expiry reminder\n\n"
+                f"Firm: {firm_name}\n"
+                f"Serial: {serial}\n"
+                f"Expires on: {expires_on}\n"
+                f"This service expires in 10 days."
+            )
+            admin_html = (
+                "<div style='font-family:Arial,sans-serif;color:#173b5a'>"
+                "<h2 style='margin:0 0 12px'>Service expiry in 10 days</h2>"
+                f"<p><strong>Firm:</strong> {html_escape(firm_name)}</p>"
+                f"<p><strong>Serial:</strong> {html_escape(serial)}</p>"
+                f"<p><strong>Expires on:</strong> {html_escape(expires_on)}</p>"
+                "</div>"
+            )
+            try:
+                if ADMIN_EMAIL:
+                    send_email(ADMIN_EMAIL, f"Expiry in 10 days: {firm_name}", admin_text, admin_html)
+            except Exception as error:
+                print(json.dumps({"event": "expiry_admin_email_failed", "serial": serial, "errorType": type(error).__name__}))
+            for user in firm_users_for_serial(firm.get("serialKey", "")):
+                email = normalize_email(user.get("email"))
+                if not EMAIL_RE.fullmatch(email):
+                    continue
+                customer_text = (
+                    f"Dear {user.get('name') or 'Customer'},\n\n"
+                    f"Your TiSaKa support service for {firm_name} (serial {serial}) expires on {expires_on}.\n"
+                    "Please contact TiSaKa support to renew before the expiry date.\n\n"
+                    "— TiSaKa Support"
+                )
+                customer_html = (
+                    "<div style='font-family:Arial,sans-serif;color:#173b5a'>"
+                    f"<p>Dear {html_escape(user.get('name') or 'Customer')},</p>"
+                    f"<p>Your TiSaKa support service for <strong>{html_escape(firm_name)}</strong> "
+                    f"(serial <strong>{html_escape(serial)}</strong>) expires on <strong>{html_escape(expires_on)}</strong>.</p>"
+                    "<p>Please contact TiSaKa support to renew before the expiry date.</p>"
+                    "<p>— TiSaKa Support</p>"
+                    "</div>"
+                )
+                try:
+                    send_email(email, f"Your TiSaKa service expires on {expires_on}", customer_text, customer_html)
+                except Exception as error:
+                    print(json.dumps({"event": "expiry_customer_email_failed", "emailMasked": email[:3] + "***", "errorType": type(error).__name__}))
+            try:
+                customer_registry.update_item(
+                    Key={"serialKey": firm["serialKey"]},
+                    UpdateExpression="SET expiryReminderFor = :target, updatedAt = :now",
+                    ExpressionAttributeValues={":target": target, ":now": now_iso()},
+                )
+            except ClientError as error:
+                print(json.dumps({"event": "expiry_reminder_mark_failed", "serial": serial, "errorType": type(error).__name__}))
+            reminded.append({"firmName": firm_name, "serial": serial, "expiresOn": expires_on})
+        last_key = page.get("LastEvaluatedKey")
+        if not last_key:
+            break
+        scan_kwargs["ExclusiveStartKey"] = last_key
+    print(json.dumps({"event": "expiry_reminders_complete", "targetDate": target, "count": len(reminded)}))
+    return {"ok": True, "targetDate": target, "reminded": reminded}
+
+
 def create_ticket(event, body):
     if clean(body.get("website"), 200):
         raise HttpError(400, "Unable to submit this ticket.")
@@ -725,13 +873,15 @@ def create_ticket(event, body):
     rate_limit("TICKET_IP", client_ip(event), 60, 3)
     current = now_iso()
     ticket_id = issue_ticket_id()
+    registry = get_customer_record(normalize_serial(serial))
+    firm_name = (user or {}).get("firmName") or (registry or {}).get("firmName", "")
     ticket = {
         "PK": f"TICKET#{ticket_id}",
         "SK": "META",
         "id": ticket_id,
         "name": name,
         "email": email,
-        "firmName": (user or {}).get("firmName", ""),
+        "firmName": firm_name,
         "phone": phone,
         "serial": serial,
         "subject": subject,
@@ -817,7 +967,7 @@ def list_tickets(user):
             IndexName="AllTicketsIndex",
             KeyConditionExpression=Key("GSI2PK").eq("ALL_TICKETS"),
             ScanIndexForward=False,
-            Limit=100,
+            Limit=250,
         )
     else:
         claim_customer_tickets(user["email"])
@@ -825,7 +975,7 @@ def list_tickets(user):
             IndexName="OwnerIndex",
             KeyConditionExpression=Key("GSI1PK").eq(f"OWNER#{user['email']}"),
             ScanIndexForward=False,
-            Limit=100,
+            Limit=250,
         )
     return response(200, {"tickets": result.get("Items", [])})
 
@@ -879,6 +1029,7 @@ def add_message(user, ticket_id, body):
         "createdAt": current,
     }
     table.put_item(Item=item)
+    old_status = ticket.get("status", "")
     next_status = "Waiting on Customer" if is_support else "In Progress"
     sort_key = f"{current}#{ticket_id}"
     update_expr = "SET updatedAt = :now, GSI2SK = :sort, #status = :status"
@@ -910,6 +1061,7 @@ def add_message(user, ticket_id, body):
             )
     except Exception as error:
         print(json.dumps({"event": "ticket_reply_email_failed", "ticketId": ticket_id, "errorType": type(error).__name__}))
+    notify_status_change(ticket, old_status, next_status)
     return response(201, {"messageId": message_id, "createdAt": current, "status": next_status})
 
 
@@ -925,6 +1077,7 @@ def update_ticket(user, ticket_id, body):
         raise HttpError(400, "Choose a valid ticket status.")
     if not status and "assignee" not in body:
         raise HttpError(400, "Choose a status or assignee update.")
+    old_status = ticket.get("status", "")
     current = now_iso()
     sort_key = f"{current}#{ticket_id}"
     updates = ["updatedAt = :now", "GSI2SK = :sort"]
@@ -949,10 +1102,23 @@ def update_ticket(user, ticket_id, body):
     table.update_item(
         **update_args,
     )
-    return response(200, {"ticketId": ticket_id, "status": status or ticket["status"], "assignee": assignee if "assignee" in body else ticket.get("assignee", ""), "updatedAt": current})
+    new_status = status or ticket["status"]
+    new_assignee = assignee if "assignee" in body else ticket.get("assignee", "")
+    ticket["status"] = new_status
+    ticket["assignee"] = new_assignee
+    ticket["updatedAt"] = current
+    if status:
+        notify_status_change(ticket, old_status, new_status)
+    return response(200, {"ticketId": ticket_id, "status": new_status, "assignee": new_assignee, "updatedAt": current})
 
 
 def handler(event, context):
+    if event.get("source") == "aws.events" or event.get("detail-type") == "Scheduled Event":
+        try:
+            return run_expiry_reminders()
+        except Exception as error:
+            print(json.dumps({"event": "expiry_reminders_failed", "errorType": type(error).__name__}))
+            raise
     method = (event.get("requestContext", {}).get("http", {}).get("method") or "GET").upper()
     path = (event.get("rawPath") or "/").rstrip("/") or "/"
     if method == "OPTIONS":
@@ -998,8 +1164,26 @@ def handler(event, context):
         return response(404, {"message": "Route not found."})
     except HttpError as error:
         return response(error.status, {"message": error.message})
+    except ClientError as error:
+        print(json.dumps({
+            "event": "request_failed",
+            "requestId": event.get("requestContext", {}).get("requestId"),
+            "errorType": "ClientError",
+            "errorCode": error.response.get("Error", {}).get("Code", ""),
+            "errorMessage": error.response.get("Error", {}).get("Message", "")[:500],
+            "path": path,
+            "method": method,
+        }))
+        return response(500, {"message": "Something went wrong. Please try again."})
     except Exception as error:
-        print(json.dumps({"event": "request_failed", "requestId": event.get("requestContext", {}).get("requestId"), "errorType": type(error).__name__}))
+        print(json.dumps({
+            "event": "request_failed",
+            "requestId": event.get("requestContext", {}).get("requestId"),
+            "errorType": type(error).__name__,
+            "errorMessage": str(error)[:500],
+            "path": path,
+            "method": method,
+        }))
         return response(500, {"message": "Something went wrong. Please try again."})
 
 

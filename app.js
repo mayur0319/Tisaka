@@ -12,6 +12,7 @@ let loginMode = "signin";
 let sentCodeEmail = "";
 let sentCodeName = "";
 let currentUser = null;
+const ticketSearch = { ticketId: "", firm: "", serial: "", category: "", dateFrom: "", dateTo: "", assignee: "" };
 const allCategories = ["Add-on", "Cloud", "Customization", "GST", "Accounting", "Inventory", "Payroll"];
 
 function toast(message) {
@@ -156,9 +157,35 @@ function userInitials(user) {
     : parts[0].slice(0, 2).toUpperCase();
 }
 
+function ticketMatchesSearch(ticket) {
+  const idQuery = ticketSearch.ticketId.trim().toLowerCase();
+  if (idQuery && !String(ticket.id || "").toLowerCase().includes(idQuery)) return false;
+  const firmQuery = ticketSearch.firm.trim().toLowerCase();
+  if (firmQuery && !String(ticket.firmName || "").toLowerCase().includes(firmQuery)) return false;
+  const serialQuery = ticketSearch.serial.trim().toLowerCase();
+  if (serialQuery && !String(ticket.serial || "").toLowerCase().includes(serialQuery)) return false;
+  if (ticketSearch.category && ticket.category !== ticketSearch.category) return false;
+  const assigneeQuery = ticketSearch.assignee.trim().toLowerCase();
+  if (assigneeQuery && !String(ticket.assignee || "").toLowerCase().includes(assigneeQuery)) return false;
+  const created = new Date(ticket.createdAt || ticket.updatedAt || "");
+  if (ticketSearch.dateFrom) {
+    const from = new Date(`${ticketSearch.dateFrom}T00:00:00`);
+    if (!Number.isNaN(created.getTime()) && created < from) return false;
+  }
+  if (ticketSearch.dateTo) {
+    const to = new Date(`${ticketSearch.dateTo}T23:59:59`);
+    if (!Number.isNaN(created.getTime()) && created > to) return false;
+  }
+  return true;
+}
+
 function renderTickets() {
   const body = $("#ticket-rows");
-  const filtered = tickets.filter((ticket) => currentFilter === "all" || (currentFilter === "closed" ? isResolved(ticket) : !isResolved(ticket)));
+  $("#search-assignee-field")?.classList.toggle("hidden", currentRole !== "agent");
+  const filtered = tickets.filter((ticket) => {
+    const byStatus = currentFilter === "all" || (currentFilter === "closed" ? isResolved(ticket) : !isResolved(ticket));
+    return byStatus && ticketMatchesSearch(ticket);
+  });
   $("#ticket-total").textContent = String(filtered.length).padStart(2, "0");
   $("#nav-count").textContent = tickets.filter((ticket) => !isResolved(ticket)).length;
   $("#open-stat").textContent = String(tickets.filter((ticket) => !isResolved(ticket)).length).padStart(2, "0");
@@ -167,13 +194,19 @@ function renderTickets() {
   $("#total-stat").textContent = String(tickets.length).padStart(2, "0");
   $("#empty-state").classList.toggle("hidden", filtered.length > 0);
   $(".ticket-table-wrap").classList.toggle("hidden", filtered.length === 0);
-  body.innerHTML = filtered.map((ticket) => `<tr data-ticket="${ticket.id}">
-    <td class="ticket-id">${ticket.id}</td>
-    <td class="ticket-subject">${escapeHtml(ticket.subject)}${ticket.category ? `<span class="ticket-category">${escapeHtml(ticket.category)}</span>` : ""}</td>
+  body.innerHTML = filtered.map((ticket) => {
+    const metaBits = [ticket.firmName, ticket.serial].filter(Boolean).map(escapeHtml);
+    const meta = metaBits.length ? metaBits.join(" · ") : "—";
+    const assignee = currentRole === "agent" && ticket.assignee ? `<span class="ticket-category">Assigned: ${escapeHtml(ticket.assignee)}</span>` : "";
+    return `<tr data-ticket="${ticket.id}">
+    <td class="ticket-id">${escapeHtml(ticket.id)}</td>
+    <td class="ticket-subject">${escapeHtml(ticket.subject)}${ticket.category ? `<span class="ticket-category">${escapeHtml(ticket.category)}</span>` : ""}${assignee}</td>
+    <td>${meta}</td>
     <td>${escapeHtml(displayUpdate(ticket))}</td>
     <td><span class="status-pill ${statusClass(ticket.status)}">${escapeHtml(displayStatus(ticket.status))}</span></td>
     <td class="row-arrow">›</td>
-  </tr>`).join("");
+  </tr>`;
+  }).join("");
   $$("[data-ticket]").forEach((row) => row.addEventListener("click", () => openTicket(row.dataset.ticket)));
 }
 
@@ -330,13 +363,24 @@ async function openTicket(id) {
     : resolved
       ? `<div class="thread-empty">This ticket is resolved. Raise a new ticket if you need more help.</div>`
       : "";
+  const detailBits = [
+    ticket.firmName ? `Firm: ${escapeHtml(ticket.firmName)}` : "",
+    ticket.serial ? `Serial: ${escapeHtml(ticket.serial)}` : "",
+    ticket.assignee ? `Assignee: ${escapeHtml(ticket.assignee)}` : "",
+  ].filter(Boolean).join(" · ");
   const agentActions = currentRole === "agent"
-    ? `<div class="modal-actions"><button class="button button-secondary" id="mark-pending" type="button">Waiting on customer</button><button class="button button-primary" id="mark-resolved" type="button">Mark resolved ✓</button></div>`
+    ? `<div class="agent-controls"><label class="field"><span>Assignee email</span><input id="ticket-assignee" value="${escapeHtml(ticket.assignee || "")}" placeholder="agent@company.com" /></label><div class="modal-actions status-actions"><button class="button button-secondary" data-status="Open" type="button">Open</button><button class="button button-secondary" data-status="In Progress" type="button">In Progress</button><button class="button button-secondary" data-status="Waiting on Customer" type="button">Waiting on customer</button><button class="button button-primary" data-status="Resolved" type="button">Mark resolved ✓</button></div><button class="button button-secondary" id="save-assignee" type="button">Save assignee</button></div>`
     : "";
-  $("#detail-content").innerHTML = `<div class="section-kicker">TICKET ${escapeHtml(ticket.id)}</div><h2 class="detail-title">${escapeHtml(ticket.subject)}</h2><div class="detail-meta">${categoryMeta}Updated ${escapeHtml(displayUpdate(ticket))}</div><div style="margin-top:14px"><span class="status-pill ${statusClass(ticket.status)}">${escapeHtml(displayStatus(ticket.status))}</span></div><div class="detail-block"><strong>CONVERSATION</strong>${renderConversation(messages)}</div>${commentForm}${agentActions}`;
+  $("#detail-content").innerHTML = `<div class="section-kicker">TICKET ${escapeHtml(ticket.id)}</div><h2 class="detail-title">${escapeHtml(ticket.subject)}</h2><div class="detail-meta">${categoryMeta}Updated ${escapeHtml(displayUpdate(ticket))}${detailBits ? ` · ${detailBits}` : ""}</div><div style="margin-top:14px"><span class="status-pill ${statusClass(ticket.status)}">${escapeHtml(displayStatus(ticket.status))}</span></div><div class="detail-block"><strong>CONVERSATION</strong>${renderConversation(messages)}</div>${commentForm}${agentActions}`;
   $("#detail-dialog").showModal();
-  $("#mark-resolved")?.addEventListener("click", () => updateTicket(id, "Resolved"));
-  $("#mark-pending")?.addEventListener("click", () => updateTicket(id, "Waiting on Customer"));
+  $$("[data-status]").forEach((button) => button.addEventListener("click", () => {
+    const assignee = $("#ticket-assignee")?.value.trim() || "";
+    updateTicket(id, button.dataset.status, assignee);
+  }));
+  $("#save-assignee")?.addEventListener("click", () => {
+    const assignee = $("#ticket-assignee")?.value.trim() || "";
+    updateTicket(id, "", assignee, true);
+  });
   $("#reply-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const submit = event.currentTarget.querySelector('button[type="submit"]');
@@ -360,19 +404,23 @@ async function openTicket(id) {
   });
 }
 
-async function updateTicket(id, status) {
+async function updateTicket(id, status, assignee = "", assigneeOnly = false) {
   const ticket = tickets.find((item) => item.id === id);
   if (!ticket) return;
+  const payload = {};
+  if (!assigneeOnly && status) payload.status = status;
+  if (assigneeOnly || assignee !== undefined) payload.assignee = assignee;
   if (realMode) {
-    try { await apiRequest(`/tickets/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ status }) }); }
+    try { await apiRequest(`/tickets/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(payload) }); }
     catch (error) { toast(error.message); return; }
   }
-  ticket.status = status;
+  if (payload.status) ticket.status = payload.status;
+  if ("assignee" in payload) ticket.assignee = payload.assignee;
   ticket.updated = "Just now";
   $("#detail-dialog").close();
   if (realMode) await loadTickets();
   renderTickets();
-  toast(`Ticket ${id} updated`);
+  toast(assigneeOnly ? `Assignee updated for ${id}` : `Ticket ${id} updated`);
 }
 
 function openLogin() {
@@ -555,6 +603,23 @@ $("#filter-tabs").addEventListener("click", (event) => {
   currentFilter = button.dataset.filter;
   $$(".filter-tab").forEach((tab) => tab.classList.toggle("active", tab === button));
   renderTickets();
+});
+function syncTicketSearchFromForm() {
+  ticketSearch.ticketId = $("#search-ticket-id")?.value || "";
+  ticketSearch.firm = $("#search-firm")?.value || "";
+  ticketSearch.serial = $("#search-serial")?.value || "";
+  ticketSearch.category = $("#search-category")?.value || "";
+  ticketSearch.dateFrom = $("#search-date-from")?.value || "";
+  ticketSearch.dateTo = $("#search-date-to")?.value || "";
+  ticketSearch.assignee = $("#search-assignee")?.value || "";
+  renderTickets();
+}
+$("#ticket-search")?.addEventListener("input", syncTicketSearchFromForm);
+$("#ticket-search")?.addEventListener("change", syncTicketSearchFromForm);
+$("#ticket-search")?.addEventListener("submit", (event) => event.preventDefault());
+$("#clear-ticket-search")?.addEventListener("click", () => {
+  $("#ticket-search")?.reset();
+  syncTicketSearchFromForm();
 });
 $$('[data-page-link]').forEach((button) => button.addEventListener("click", () => {
   $("#crumb-current").textContent = "Help centre";
