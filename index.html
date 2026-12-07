@@ -115,7 +115,7 @@
               <label class="field hidden" id="search-category-field"><span>Category</span><select name="category" id="search-category"><option value="">All categories</option><option>Add-on</option><option>Cloud</option><option>Customization</option><option>GST</option><option>Accounting</option><option>Inventory</option><option>Payroll</option></select></label>
               <label class="field hidden" id="search-date-from-field"><span>From date</span><input name="dateFrom" id="search-date-from" type="date" /></label>
               <label class="field hidden" id="search-date-to-field"><span>To date</span><input name="dateTo" id="search-date-to" type="date" /></label>
-              <label class="field hidden" id="search-assignee-field"><span>Assignee</span><input name="assignee" id="search-assignee" placeholder="Assignee email" /></label>
+              <label class="field hidden" id="search-assignee-field"><span>Assignee</span><input name="assignee" id="search-assignee" placeholder="Engineer name" /></label>
               <div class="ticket-search-actions"><button class="button button-secondary" type="button" id="clear-ticket-search">Clear</button></div>
             </form>
             <div class="ticket-table-wrap"><table class="ticket-table"><thead><tr><th>Ticket</th><th>Subject</th><th>Firm / Serial</th><th>Last update</th><th>Status</th><th></th></tr></thead><tbody id="ticket-rows"></tbody></table></div>
@@ -234,6 +234,21 @@
         <div class="modal-actions">
           <a class="button button-secondary" href="mailto:info.tisakacv@gmail.com">Contact support</a>
           <button class="button button-primary" type="button" data-close="service-expired-dialog">OK</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="modal modal-small" id="new-ticket-alert-dialog">
+      <div class="modal-card success-card">
+        <button type="button" class="close-button login-close" data-close="new-ticket-alert-dialog" aria-label="Close">×</button>
+        <div class="alert-mark" aria-hidden="true">!</div>
+        <div class="section-kicker">NEW TICKET</div>
+        <h2>New ticket arrived</h2>
+        <p id="new-ticket-alert-message">A customer just raised a support ticket.</p>
+        <p class="alert-meta" id="new-ticket-alert-meta"></p>
+        <div class="modal-actions">
+          <button class="button button-secondary" type="button" data-close="new-ticket-alert-dialog">Dismiss</button>
+          <button class="button button-primary" type="button" id="open-new-ticket-alert">View ticket</button>
         </div>
       </div>
     </dialog>

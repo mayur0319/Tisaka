@@ -118,3 +118,5 @@
   .art-panel{width:210px;padding:16px;transform:scale(.92)}
   .home-steps-head h2{font-size:22px}
 }
+
+.alert-mark{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;background:#eef4fa;color:#2f6286;font-size:20px;font-weight:700;margin-bottom:16px}.alert-meta{font-size:12px;color:#718698;margin:8px 0 0;line-height:1.45}

@@ -1040,6 +1040,7 @@ def create_ticket(event, body):
         "ownerEmail": email,
         "status": "Open",
         "assignee": "",
+        "assigneeName": "",
         "createdAt": current,
         "updatedAt": current,
         "GSI1PK": f"OWNER#{email}",
@@ -1223,6 +1224,18 @@ def add_message(user, ticket_id, body):
     return response(201, {"messageId": message_id, "createdAt": current, "status": next_status})
 
 
+def resolve_assignee_name(email, fallback=""):
+    email = normalize_email(email)
+    if not email:
+        return ""
+    record = get_user_record(email)
+    if record:
+        name = clean(record.get("name"), 120)
+        if name:
+            return name
+    return clean(fallback, 120) or email.split("@")[0]
+
+
 def assign_ticket_to_me(user, ticket_id):
     if not is_engineer(user) and not is_admin(user):
         raise HttpError(403, "Support access is required.")
@@ -1232,15 +1245,17 @@ def assign_ticket_to_me(user, ticket_id):
     current = now_iso()
     sort_key = f"{current}#{ticket_id}"
     email = normalize_email(user["email"])
+    assignee_name = clean(user.get("name"), 120) or email.split("@")[0]
     next_status = "In Progress" if ticket.get("status") in {"Open", "", None} else ticket.get("status")
     try:
         table.update_item(
             Key={"PK": f"TICKET#{ticket_id}", "SK": "META"},
-            UpdateExpression="SET assignee = :assignee, updatedAt = :now, GSI2SK = :sort, #status = :status",
+            UpdateExpression="SET assignee = :assignee, assigneeName = :assigneeName, updatedAt = :now, GSI2SK = :sort, #status = :status",
             ConditionExpression="attribute_not_exists(assignee) OR assignee = :empty OR assignee = :assignee",
             ExpressionAttributeNames={"#status": "status"},
             ExpressionAttributeValues={
                 ":assignee": email,
+                ":assigneeName": assignee_name,
                 ":empty": "",
                 ":now": current,
                 ":sort": sort_key,
@@ -1252,9 +1267,19 @@ def assign_ticket_to_me(user, ticket_id):
             raise HttpError(409, "This ticket is already assigned to another engineer.")
         raise
     ticket["assignee"] = email
+    ticket["assigneeName"] = assignee_name
     ticket["status"] = next_status
     ticket["updatedAt"] = current
-    return response(200, {"ticketId": ticket_id, "assignee": email, "status": next_status, "updatedAt": current})
+    return response(
+        200,
+        {
+            "ticketId": ticket_id,
+            "assignee": email,
+            "assigneeName": assignee_name,
+            "status": next_status,
+            "updatedAt": current,
+        },
+    )
 
 
 def update_ticket(user, ticket_id, body):
@@ -1272,6 +1297,12 @@ def update_ticket(user, ticket_id, body):
     status = clean(body.get("status"), 40)
     message = clean(body.get("message"), 8000)
     assignee = normalize_email(body.get("assignee")) if "assignee" in body else None
+    assignee_name = ""
+    if "assignee" in body and assignee:
+        engineer = get_user_record(assignee)
+        if not engineer or engineer.get("role") not in STAFF_ROLES or not account_is_active(engineer):
+            raise HttpError(400, "Choose an active support engineer.")
+        assignee_name = clean(body.get("assigneeName"), 120) or resolve_assignee_name(assignee, engineer.get("name", ""))
     if status and status not in ALLOWED_STATUSES:
         raise HttpError(400, "Choose a valid ticket status.")
     if not status and "assignee" not in body and not message:
@@ -1309,7 +1340,9 @@ def update_ticket(user, ticket_id, body):
         values[":status"] = status
     if "assignee" in body:
         updates.append("assignee = :assignee")
+        updates.append("assigneeName = :assigneeName")
         values[":assignee"] = assignee or ""
+        values[":assigneeName"] = assignee_name if assignee else ""
     update_args = {
         "Key": {"PK": f"TICKET#{ticket_id}", "SK": "META"},
         "UpdateExpression": "SET " + ", ".join(updates),
@@ -1320,8 +1353,10 @@ def update_ticket(user, ticket_id, body):
     table.update_item(**update_args)
     new_status = status or ticket["status"]
     new_assignee = assignee if "assignee" in body else ticket.get("assignee", "")
+    new_assignee_name = assignee_name if "assignee" in body else ticket.get("assigneeName", "")
     ticket["status"] = new_status
     ticket["assignee"] = new_assignee
+    ticket["assigneeName"] = new_assignee_name
     ticket["updatedAt"] = current
     try:
         if message or (status and status != old_status):
@@ -1340,6 +1375,7 @@ def update_ticket(user, ticket_id, body):
             "ticketId": ticket_id,
             "status": new_status,
             "assignee": new_assignee,
+            "assigneeName": new_assignee_name,
             "updatedAt": current,
             "messageId": message_id or None,
         },
@@ -1485,11 +1521,15 @@ def reassign_ticket(user, ticket_id, body):
     if not ticket:
         return response(404, {"message": "Ticket not found."})
     assignee = normalize_email(body.get("assignee"))
+    payload = {"assignee": assignee}
     if assignee:
         engineer = get_user_record(assignee)
         if not engineer or engineer.get("role") not in STAFF_ROLES or not account_is_active(engineer):
             raise HttpError(400, "Choose an active support engineer account.")
-    return update_ticket(user, ticket_id, {"assignee": assignee})
+        payload["assigneeName"] = clean(body.get("assigneeName"), 120) or resolve_assignee_name(
+            assignee, engineer.get("name", "")
+        )
+    return update_ticket(user, ticket_id, payload)
 
 
 def handler(event, context):

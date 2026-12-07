@@ -17,13 +17,19 @@ const allCategories = ["Add-on", "Cloud", "Customization", "GST", "Accounting", 
 let firmCache = [];
 let engineerCache = [];
 let serialLookupTimer = null;
+let ticketPollTimer = null;
+let ticketPollInFlight = false;
+let ticketWatchReady = false;
+let knownTicketIds = new Set();
+let latestAlertTicketId = "";
+const STAFF_TICKET_POLL_MS = 5000;
 
-function toast(message) {
+function toast(message, durationMs = 2800) {
   const node = $("#toast");
   node.textContent = message;
   node.classList.add("show");
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => node.classList.remove("show"), 2800);
+  toast.timer = setTimeout(() => node.classList.remove("show"), durationMs);
 }
 
 function setLoginError(message = "") {
@@ -360,6 +366,35 @@ function displayStatus(status) {
   return status;
 }
 
+function displayAssignee(ticket) {
+  const name = String(ticket?.assigneeName || "").trim();
+  if (name) return name;
+  const email = String(ticket?.assignee || "").trim();
+  if (!email) return "";
+  return email.split("@")[0];
+}
+
+function engineerOptionsHtml(selectedEmail = "") {
+  const active = (engineerCache || []).filter((item) => (item.accountStatus || "active") !== "inactive");
+  const options = ['<option value="">Unassigned</option>'].concat(
+    active.map((engineer) => {
+      const selected = String(engineer.email || "").toLowerCase() === String(selectedEmail || "").toLowerCase() ? " selected" : "";
+      return `<option value="${escapeHtml(engineer.email)}"${selected}>${escapeHtml(engineer.name || engineer.email)}</option>`;
+    })
+  );
+  return options.join("");
+}
+
+async function ensureEngineersLoaded() {
+  if (!currentUser?.isAdmin) return;
+  if (engineerCache.length) return;
+  try {
+    await loadEngineers();
+  } catch {
+    /* list may still be empty */
+  }
+}
+
 function userInitials(user) {
   if (!user) return "";
   const value = String(user.name || user.email || "").trim();
@@ -379,7 +414,10 @@ function ticketMatchesSearch(ticket) {
   if (serialQuery && !String(ticket.serial || "").toLowerCase().includes(serialQuery)) return false;
   if (ticketSearch.category && ticket.category !== ticketSearch.category) return false;
   const assigneeQuery = ticketSearch.assignee.trim().toLowerCase();
-  if (assigneeQuery && !String(ticket.assignee || "").toLowerCase().includes(assigneeQuery)) return false;
+  if (assigneeQuery) {
+    const haystack = `${ticket.assigneeName || ""} ${ticket.assignee || ""}`.toLowerCase();
+    if (!haystack.includes(assigneeQuery)) return false;
+  }
   const created = new Date(ticket.createdAt || ticket.updatedAt || "");
   if (ticketSearch.dateFrom) {
     const from = new Date(`${ticketSearch.dateFrom}T00:00:00`);
@@ -431,7 +469,8 @@ function renderTickets() {
   body.innerHTML = filtered.map((ticket) => {
     const metaBits = [ticket.firmName, ticket.serial].filter(Boolean).map(escapeHtml);
     const meta = metaBits.length ? metaBits.join(" · ") : "—";
-    const assignee = currentRole !== "customer" && ticket.assignee ? `<span class="ticket-category">Assigned: ${escapeHtml(ticket.assignee)}</span>` : "";
+    const assigneeLabel = displayAssignee(ticket);
+    const assignee = assigneeLabel ? `<span class="ticket-category">Assigned: ${escapeHtml(assigneeLabel)}</span>` : "";
     return `<tr data-ticket="${ticket.id}">
     <td class="ticket-id">${escapeHtml(ticket.id)}</td>
     <td class="ticket-subject">${escapeHtml(ticket.subject)}${ticket.category ? `<span class="ticket-category">${escapeHtml(ticket.category)}</span>` : ""}${assignee}</td>
@@ -502,10 +541,67 @@ async function apiRequest(path, options = {}) {
   return payload;
 }
 
+function stopTicketPolling() {
+  if (ticketPollTimer) clearInterval(ticketPollTimer);
+  ticketPollTimer = null;
+  ticketPollInFlight = false;
+  ticketWatchReady = false;
+}
+
+function startTicketPolling() {
+  stopTicketPolling();
+  if (!realMode || !isStaffUser(currentUser)) return;
+  knownTicketIds = new Set(tickets.map((ticket) => ticket.id).filter(Boolean));
+  ticketWatchReady = true;
+  ticketPollTimer = setInterval(() => {
+    refreshStaffTickets().catch(() => {});
+  }, STAFF_TICKET_POLL_MS);
+}
+
+function anyBlockingDialogOpen() {
+  return ["detail-dialog", "ticket-dialog", "login-dialog", "ticket-success-dialog", "service-expired-dialog", "new-ticket-alert-dialog"]
+    .some((id) => Boolean($("#" + id)?.open));
+}
+
+function showNewTicketAlert(arrived) {
+  const newest = arrived[0];
+  if (!newest?.id) return;
+  latestAlertTicketId = newest.id;
+  const count = arrived.length;
+  const message = count === 1
+    ? `Ticket ${newest.id} — ${newest.subject || "New support request"}`
+    : `${count} new tickets arrived. Latest: ${newest.id} — ${newest.subject || "New support request"}`;
+  const meta = [newest.firmName, newest.serial, newest.name].filter(Boolean).join(" · ");
+  $("#new-ticket-alert-message").textContent = message;
+  $("#new-ticket-alert-meta").textContent = meta;
+  if (anyBlockingDialogOpen()) {
+    toast(`New ticket arrived: ${newest.id}`, 5000);
+    return;
+  }
+  openDialogAfterClose($("#new-ticket-alert-dialog"));
+}
+
+async function refreshStaffTickets() {
+  if (!realMode || !isStaffUser(currentUser) || ticketPollInFlight) return;
+  ticketPollInFlight = true;
+  try {
+    const result = await apiRequest("/tickets");
+    const next = result.tickets || [];
+    const arrived = next.filter((ticket) => ticket.id && !knownTicketIds.has(ticket.id));
+    tickets.splice(0, tickets.length, ...next);
+    renderTickets();
+    knownTicketIds = new Set(next.map((ticket) => ticket.id).filter(Boolean));
+    if (ticketWatchReady && arrived.length) showNewTicketAlert(arrived);
+  } finally {
+    ticketPollInFlight = false;
+  }
+}
+
 async function loadTickets() {
   if (!realMode || !currentUser) return;
   const result = await apiRequest("/tickets");
   tickets.splice(0, tickets.length, ...(result.tickets || []));
+  knownTicketIds = new Set(tickets.map((ticket) => ticket.id).filter(Boolean));
   renderTickets();
 }
 
@@ -539,6 +635,7 @@ async function finishSignIn(payload) {
   applySignedInUser(payload.user);
   try { await loadTickets(); } catch (error) { toast(error.message); }
   if (!isStaffUser(currentUser)) await loadCustomerFirm();
+  else startTicketPolling();
   $("#login-dialog").close();
   if (!currentUser.isAdmin) showPage("tickets");
   toast("You’re signed in securely.");
@@ -618,17 +715,19 @@ async function openTicket(id) {
     }
   }
   if (!ticket) return;
+  if (currentRole === "agent") await ensureEngineersLoaded();
   const resolved = isResolved(ticket);
   const categoryMeta = ticket.category ? `${escapeHtml(ticket.category)} · ` : "";
   const canUpdate = realMode && currentUser && (!resolved || currentRole !== "customer");
   const staffView = currentRole === "agent" || currentRole === "engineer";
   const unassigned = !String(ticket.assignee || "").trim();
   const mine = String(ticket.assignee || "").toLowerCase() === String(currentUser?.email || "").toLowerCase();
+  const assigneeLabel = displayAssignee(ticket);
   const commentForm = canUpdate
     ? `<form class="reply-form" id="reply-form">
         <label class="field"><span>Add an update</span><textarea name="message" rows="3" ${staffView ? "" : "required"} placeholder="Share an update or ask a follow-up question…"></textarea></label>
         ${staffView ? `<label class="field"><span>Status</span><select id="ticket-status"><option value="">Keep current (${escapeHtml(ticket.status || "Open")})</option><option>Open</option><option>In Progress</option><option>Waiting on Customer</option><option>Resolved</option></select></label>
-        ${currentRole === "agent" ? `<label class="field"><span>Assignee email</span><input id="ticket-assignee" value="${escapeHtml(ticket.assignee || "")}" placeholder="engineer@company.com" /></label>` : ""}` : ""}
+        ${currentRole === "agent" ? `<label class="field"><span>Assign support engineer</span><select id="ticket-assignee">${engineerOptionsHtml(ticket.assignee || "")}</select></label>` : ""}` : ""}
         <div class="update-ticket-actions">
           <button class="button button-primary" type="submit">Update ticket <span>→</span></button>
           ${staffView && (unassigned || (currentRole === "engineer" && !mine)) ? `<button class="button button-secondary" type="button" id="assign-to-me">Assign to me</button>` : ""}
@@ -640,13 +739,18 @@ async function openTicket(id) {
   const detailBits = [
     ticket.firmName ? `Firm: ${escapeHtml(ticket.firmName)}` : "",
     ticket.serial ? `Serial: ${escapeHtml(ticket.serial)}` : "",
-    ticket.assignee ? `Assignee: ${escapeHtml(ticket.assignee)}` : "Unassigned",
+    assigneeLabel ? `Assigned to: ${escapeHtml(assigneeLabel)}` : "Unassigned",
   ].filter(Boolean).join(" · ");
   $("#detail-content").innerHTML = `<div class="section-kicker">TICKET ${escapeHtml(ticket.id)}</div><h2 class="detail-title">${escapeHtml(ticket.subject)}</h2><div class="detail-meta">${categoryMeta}Updated ${escapeHtml(displayUpdate(ticket))}${detailBits ? ` · ${detailBits}` : ""}</div><div style="margin-top:14px"><span class="status-pill ${statusClass(ticket.status)}">${escapeHtml(displayStatus(ticket.status))}</span></div><div class="detail-block"><strong>CONVERSATION</strong>${renderConversation(messages)}</div>${commentForm}`;
   $("#detail-dialog").showModal();
   $("#assign-to-me")?.addEventListener("click", async () => {
     try {
-      await apiRequest(`/tickets/${encodeURIComponent(id)}/assign-me`, { method: "POST", body: "{}" });
+      const result = await apiRequest(`/tickets/${encodeURIComponent(id)}/assign-me`, { method: "POST", body: "{}" });
+      const local = tickets.find((item) => item.id === id);
+      if (local) {
+        local.assignee = result.assignee || currentUser.email;
+        local.assigneeName = result.assigneeName || currentUser.name || displayAssignee({ assignee: currentUser.email, assigneeName: currentUser.name });
+      }
       await loadTickets();
       await openTicket(id);
       toast("Ticket assigned to you");
@@ -667,7 +771,12 @@ async function openTicket(id) {
         if (message) payload.message = message;
         const status = $("#ticket-status")?.value || "";
         if (status) payload.status = status;
-        if (currentRole === "agent") payload.assignee = $("#ticket-assignee")?.value.trim() || "";
+        if (currentRole === "agent") {
+          const select = $("#ticket-assignee");
+          payload.assignee = select?.value.trim() || "";
+          const selected = select?.selectedOptions?.[0];
+          payload.assigneeName = selected && payload.assignee ? selected.textContent.trim() : "";
+        }
         if (!payload.message && !payload.status && currentRole !== "agent") throw new Error("Add a comment or choose a status.");
         await apiRequest(`/tickets/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(payload) });
         toast("Ticket updated");
@@ -735,6 +844,8 @@ $("#sign-in-button").addEventListener("click", async () => {
   try {
     if (realMode) await apiRequest("/auth/logout", { method: "POST" });
     sessionStorage.removeItem("tisaka-session");
+    stopTicketPolling();
+    knownTicketIds = new Set();
     currentUser = null;
     tickets.splice(0, tickets.length);
     setTicketAreaVisible(!realMode);
@@ -965,6 +1076,13 @@ $$('[data-page]').forEach((button) => button.addEventListener("click", () => {
   setSidebarOpen(false);
 }));
 $$("[data-close]").forEach((button) => button.addEventListener("click", () => $("#" + button.dataset.close).close()));
+$("#open-new-ticket-alert")?.addEventListener("click", () => {
+  const ticketId = latestAlertTicketId;
+  $("#new-ticket-alert-dialog")?.close();
+  if (!ticketId) return;
+  showPage("tickets");
+  openTicket(ticketId).catch((error) => toast(error.message));
+});
 $("#mobile-menu").addEventListener("click", () => setSidebarOpen(!$("#sidebar").classList.contains("open")));
 $("#sidebar-close").addEventListener("click", () => setSidebarOpen(false));
 $("#sidebar-backdrop").addEventListener("click", () => setSidebarOpen(false));
@@ -993,9 +1111,10 @@ async function initializePortal() {
         applySignedInUser(result.user);
         await loadTickets();
         if (!isStaffUser(currentUser)) await loadCustomerFirm();
+        else startTicketPolling();
         if (!currentUser.isAdmin) showPage("tickets");
         else showPage("overview");
-      } catch { sessionStorage.removeItem("tisaka-session"); currentUser = null; syncHomeLayout("overview"); }
+      } catch { sessionStorage.removeItem("tisaka-session"); currentUser = null; stopTicketPolling(); syncHomeLayout("overview"); }
     }
   } finally {
     document.body.classList.remove("auth-pending");
