@@ -24,15 +24,9 @@
           <button class="nav-item active" data-page="overview"><span class="nav-icon">◫</span><span>Overview</span></button>
           <button class="nav-item hidden" data-page="tickets"><span class="nav-icon">▤</span><span>Tickets</span><span class="nav-count" id="nav-count">3</span></button>
           <button class="nav-item hidden" data-page="customers" id="customers-nav"><span class="nav-icon">♧</span><span>Customers</span></button>
-          <button class="nav-item" data-page="help"><span class="nav-icon">♡</span><span>Help centre</span></button>
+          <button class="nav-item hidden" data-page="engineers" id="engineers-nav"><span class="nav-icon">⚙</span><span>Engineers</span></button>
         </nav>
         <div class="sidebar-bottom">
-          <div class="sidebar-help">
-            <div class="help-orb">✦</div>
-            <strong>Need a hand?</strong>
-            <p>Our team is here to help you move forward.</p>
-            <a href="mailto:info.tisakacv@gmail.com">Contact support <span>↗</span></a>
-          </div>
           <button class="profile-button" id="profile-button">
             <span class="avatar avatar-user"><svg class="user-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"></circle><path d="M4 21a8 8 0 0 1 16 0z"></path></svg></span>
             <span class="profile-copy"><strong id="profile-name">Guest</strong><small id="profile-email">Not signed in</small></span>
@@ -47,7 +41,7 @@
           <div class="crumbs"><button class="mobile-menu" id="mobile-menu" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">☰</button><span>Support portal</span><span class="crumb-slash">/</span><strong id="crumb-current">Overview</strong></div>
           <div class="top-actions">
             <span class="preview-badge"><span></span> Interactive preview</span>
-            <label class="role-switch"><span>View</span><select id="role-select" aria-label="Preview as"><option value="customer">Customer</option><option value="agent">Support team</option></select></label>
+            <label class="role-switch hidden"><span>View</span><select id="role-select" aria-label="Workspace view"><option value="customer">Customer</option><option value="agent">Admin</option><option value="engineer">Engineer</option></select></label>
             <button class="icon-button sign-in-button" id="sign-in-button">Sign in <span>↗</span></button>
             <button class="button button-primary header-ticket" id="new-ticket"><span class="button-plus">＋</span> Raise a ticket</button>
             <button class="top-avatar" aria-label="Profile" title="Profile"><svg class="user-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"></circle><path d="M4 21a8 8 0 0 1 16 0z"></path></svg></button>
@@ -55,26 +49,42 @@
         </header>
 
         <div class="content-wrap">
-          <section class="welcome-row">
+          <section class="welcome-row hidden" id="welcome-row">
             <div>
               <div class="eyebrow"><span class="eyebrow-dot"></span><span id="welcome-eyebrow">CUSTOMER SPACE</span></div>
-              <h1 id="page-title">Welcome to TiSaKa support <span class="wave">✳</span></h1>
-              <p class="page-subtitle" id="page-subtitle">Raise a ticket without signing in, or sign in to track and reply on your requests.</p>
+              <h1 id="page-title">Welcome to TiSaKa support</h1>
+              <p class="page-subtitle" id="page-subtitle">Your support, all in one place.</p>
             </div>
           </section>
 
           <section class="hero-banner" id="hero-banner">
             <div class="hero-copy">
-              <span class="hero-kicker">HERE WHEN YOU NEED US</span>
-              <h2>Good work deserves<br />great support.</h2>
-              <p>Tell us what’s on your mind. A TiSaKa specialist will take it from here.</p>
+              <div class="hero-brand"><span class="brand-mark hero-brand-mark" aria-hidden="true"><span></span><span></span><span></span><span></span></span><span>TiSaKa Support</span></div>
+              <h2>Get help without the runaround.</h2>
+              <p>Raise a ticket in minutes. Sign in anytime to track updates, reply, and check your service status.</p>
             </div>
             <div class="hero-art" aria-hidden="true">
               <div class="art-ring ring-one"></div><div class="art-ring ring-two"></div>
-              <div class="art-card card-back"><i></i><i></i><i></i></div>
-              <div class="art-card card-front"><div class="art-card-top"><span class="art-dot"></span><span>SUPPORT</span><b>✦</b></div><div class="art-line line-wide"></div><div class="art-line"></div><div class="art-check">✓</div></div>
-              <div class="art-spark spark-one">✳</div><div class="art-spark spark-two">✦</div><div class="art-bubble">●</div>
+              <div class="art-panel">
+                <div class="art-panel-top"><span class="art-dot"></span><span>LIVE SUPPORT</span></div>
+                <strong>Ticket ready</strong>
+                <p>Share the issue. We’ll take it from here.</p>
+                <div class="art-progress"><i></i></div>
+              </div>
             </div>
+          </section>
+
+          <section class="home-steps" id="home-steps" aria-label="How support works">
+            <div class="home-steps-head">
+              <div class="section-kicker">SIMPLE PATH</div>
+              <h2>How it works</h2>
+              <p>Three clear steps from question to answer.</p>
+            </div>
+            <ol class="home-steps-list">
+              <li><span>1</span><div><strong>Tell us what you need</strong><small>Raise a ticket with your serial number and service.</small></div></li>
+              <li><span>2</span><div><strong>We pick it up</strong><small>A TiSaKa specialist reviews and responds.</small></div></li>
+              <li><span>3</span><div><strong>Track and reply</strong><small>Sign in with the same email to follow every update.</small></div></li>
+            </ol>
           </section>
 
           <section class="stats-grid hidden" id="stats-grid" aria-label="Ticket summary">
@@ -83,19 +93,29 @@
             <article class="stat-card"><div class="stat-top"><span>Total tickets</span><span class="stat-icon icon-lilac">▤</span></div><div class="stat-number" id="total-stat">00</div><div class="stat-note"><span class="note-muted">In the support queue</span></div></article>
           </section>
 
+          <section class="service-panel hidden" id="service-panel">
+            <div class="panel-heading"><div><div class="section-kicker">YOUR FIRM</div><h2>Service status</h2></div></div>
+            <div class="service-summary">
+              <div class="service-serial"><span>Serial number</span><strong id="customer-serial">—</strong></div>
+              <div class="service-serial"><span>Firm</span><strong id="customer-firm-name">—</strong></div>
+            </div>
+            <div class="expiry-grid" id="expiry-grid"></div>
+            <div class="service-tss" id="tss-expiry-row"><span>TSS expiry</span><strong id="tss-expiry-value">—</strong><span class="status-pill" id="tss-expiry-status"></span></div>
+          </section>
+
           <section class="ticket-panel hidden" id="ticket-panel">
             <div class="panel-heading">
               <div><div class="section-kicker">YOUR SUPPORT ACTIVITY</div><h2 id="ticket-heading">Recent tickets <span class="heading-count" id="ticket-total">00</span></h2></div>
-              <div class="panel-controls"><div class="filter-tabs" id="filter-tabs"><button class="filter-tab active" data-filter="all">All</button><button class="filter-tab" data-filter="open">Open</button><button class="filter-tab" data-filter="closed">Resolved</button></div><button class="text-link" id="view-all">View all <span>→</span></button></div>
+              <div class="panel-controls"><div class="filter-tabs" id="filter-tabs"><button class="filter-tab active" data-filter="all">All</button><button class="filter-tab" data-filter="open">Open</button><button class="filter-tab" data-filter="mine">Assigned to me</button><button class="filter-tab" data-filter="unassigned">Unassigned</button><button class="filter-tab" data-filter="closed">Resolved</button></div><button class="text-link" id="view-all">View all <span>→</span></button></div>
             </div>
             <form class="ticket-search" id="ticket-search" autocomplete="off">
-              <label class="field"><span>Ticket ID</span><input name="ticketId" id="search-ticket-id" placeholder="TSK-1-2026" /></label>
-              <label class="field"><span>Firm</span><input name="firm" id="search-firm" placeholder="Firm name" /></label>
-              <label class="field"><span>Serial</span><input name="serial" id="search-serial" placeholder="Serial number" /></label>
-              <label class="field"><span>Category</span><select name="category" id="search-category"><option value="">All categories</option><option>Add-on</option><option>Cloud</option><option>Customization</option><option>GST</option><option>Accounting</option><option>Inventory</option><option>Payroll</option></select></label>
-              <label class="field"><span>From date</span><input name="dateFrom" id="search-date-from" type="date" /></label>
-              <label class="field"><span>To date</span><input name="dateTo" id="search-date-to" type="date" /></label>
-              <label class="field" id="search-assignee-field"><span>Assignee</span><input name="assignee" id="search-assignee" placeholder="Assignee email" /></label>
+              <label class="field" id="search-ticket-id-field"><span>Ticket ID</span><input name="ticketId" id="search-ticket-id" placeholder="TSK-1-2026" /></label>
+              <label class="field hidden" id="search-firm-field"><span>Firm</span><input name="firm" id="search-firm" placeholder="Firm name" /></label>
+              <label class="field" id="search-serial-field"><span>Serial</span><input name="serial" id="search-serial" placeholder="Serial number" /></label>
+              <label class="field hidden" id="search-category-field"><span>Category</span><select name="category" id="search-category"><option value="">All categories</option><option>Add-on</option><option>Cloud</option><option>Customization</option><option>GST</option><option>Accounting</option><option>Inventory</option><option>Payroll</option></select></label>
+              <label class="field hidden" id="search-date-from-field"><span>From date</span><input name="dateFrom" id="search-date-from" type="date" /></label>
+              <label class="field hidden" id="search-date-to-field"><span>To date</span><input name="dateTo" id="search-date-to" type="date" /></label>
+              <label class="field hidden" id="search-assignee-field"><span>Assignee</span><input name="assignee" id="search-assignee" placeholder="Assignee email" /></label>
               <div class="ticket-search-actions"><button class="button button-secondary" type="button" id="clear-ticket-search">Clear</button></div>
             </form>
             <div class="ticket-table-wrap"><table class="ticket-table"><thead><tr><th>Ticket</th><th>Subject</th><th>Firm / Serial</th><th>Last update</th><th>Status</th><th></th></tr></thead><tbody id="ticket-rows"></tbody></table></div>
@@ -106,27 +126,36 @@
           <section class="customer-admin hidden" id="customers-panel">
             <div class="panel-heading"><div><div class="section-kicker">CUSTOMER MANAGEMENT</div><h2>Onboard a firm</h2></div><button class="button button-secondary" id="refresh-firms" type="button">Refresh list</button></div>
             <form id="firm-form" class="firm-form">
+              <input type="hidden" name="editSerialKey" id="firm-edit-key" value="" />
               <label class="field"><span>Firm name <em>*</em></span><input name="firmName" required maxlength="180" placeholder="Customer firm name" /></label>
-              <label class="field"><span>Tally serial number <em>*</em></span><input name="serialNumber" required maxlength="100" placeholder="Enter the firm's serial number" /></label>
-              <label class="field"><span>Expiry date <em>*</em></span><input name="expiresOn" type="date" required /></label>
+              <label class="field"><span>Serial number <em>*</em></span><input name="serialNumber" id="firm-serial-input" required maxlength="100" placeholder="Enter the firm's serial number" /></label>
+              <label class="field"><span>Cloud services expiry</span><input name="expiresOnCloud" type="date" /></label>
+              <label class="field"><span>Customisation services expiry</span><input name="expiresOnCustomization" type="date" /></label>
+              <label class="field"><span>Other services expiry <em>*</em></span><input name="expiresOnOther" type="date" required /></label>
+              <label class="field"><span>TSS expiry</span><input name="tssExpiresOn" type="date" /></label>
               <fieldset class="service-field"><legend>Services used <em>*</em></legend><div class="service-options">
                 <label><input type="checkbox" name="serviceCategories" value="Add-on"> Add-on</label><label><input type="checkbox" name="serviceCategories" value="Cloud"> Cloud</label><label><input type="checkbox" name="serviceCategories" value="Customization"> Customization</label><label><input type="checkbox" name="serviceCategories" value="GST"> GST</label><label><input type="checkbox" name="serviceCategories" value="Accounting"> Accounting</label><label><input type="checkbox" name="serviceCategories" value="Inventory"> Inventory</label><label><input type="checkbox" name="serviceCategories" value="Payroll"> Payroll</label>
               </div></fieldset>
-              <div class="firm-form-actions"><button class="button button-primary" type="submit" id="save-firm">Add firm <span>→</span></button><span id="firm-form-message" role="status"></span></div>
+              <div class="firm-form-actions"><button class="button button-primary" type="submit" id="save-firm">Add firm <span>→</span></button><button class="button button-secondary hidden" type="button" id="cancel-firm-edit">Cancel edit</button><span id="firm-form-message" role="status"></span></div>
             </form>
             <div class="panel-heading firm-list-heading"><div><div class="section-kicker">REGISTERED CUSTOMERS</div><h2>Firms <span class="heading-count" id="firm-count">00</span></h2></div></div>
-            <div class="ticket-table-wrap"><table class="ticket-table"><thead><tr><th>Firm</th><th>Serial number</th><th>Services</th><th>Expiry</th><th>Status</th></tr></thead><tbody id="firm-rows"></tbody></table></div>
+            <div class="ticket-table-wrap"><table class="ticket-table"><thead><tr><th>Firm</th><th>Serial</th><th>Services</th><th>Expiries</th><th>Status</th><th></th></tr></thead><tbody id="firm-rows"></tbody></table></div>
             <div class="empty-state hidden" id="firms-empty"><strong>No firms onboarded</strong><p>Firms added here can create customer accounts with their registered serial number.</p></div>
           </section>
 
-          <section class="quick-help" id="quick-help">
-            <div class="quick-heading"><div><div class="section-kicker">A LITTLE MORE SUPPORT</div><h2>We’ve got you</h2></div><button class="text-link" data-page-link="help">Visit help centre <span>→</span></button></div>
-            <div class="help-grid">
-              <a class="help-card" href="mailto:info.tisakacv@gmail.com"><span class="quick-icon quick-icon-blue">＋</span><span class="quick-copy"><strong>Contact support</strong><small>Get help from a specialist</small></span><span class="card-arrow">↗</span></a>
-              <a class="help-card" href="mailto:info.tisakacv@gmail.com"><span class="quick-icon quick-icon-peach">✉</span><span class="quick-copy"><strong>Email our team</strong><small>info.tisakacv@gmail.com</small></span><span class="card-arrow">↗</span></a>
-              <button class="help-card" data-page-link="help"><span class="quick-icon quick-icon-green">✦</span><span class="quick-copy"><strong>Browse helpful guides</strong><small>Find a quick answer</small></span><span class="card-arrow">↗</span></button>
-            </div>
+          <section class="customer-admin hidden" id="engineers-panel">
+            <div class="panel-heading"><div><div class="section-kicker">SUPPORT TEAM</div><h2>Support engineers</h2></div><button class="button button-secondary" id="refresh-engineers" type="button">Refresh list</button></div>
+            <form id="engineer-form" class="firm-form">
+              <label class="field"><span>Name <em>*</em></span><input name="name" required maxlength="120" placeholder="Engineer name" /></label>
+              <label class="field"><span>Email <em>*</em></span><input name="email" type="email" required maxlength="254" placeholder="engineer@company.com" /></label>
+              <label class="field"><span>Temporary password <em>*</em></span><input name="password" type="password" required minlength="12" placeholder="At least 12 characters" /></label>
+              <div class="firm-form-actions"><button class="button button-primary" type="submit" id="save-engineer">Add engineer <span>→</span></button><span id="engineer-form-message" role="status"></span></div>
+            </form>
+            <div class="panel-heading firm-list-heading"><div><div class="section-kicker">ENGINEER ACCOUNTS</div><h2>Engineers <span class="heading-count" id="engineer-count">00</span></h2></div></div>
+            <div class="ticket-table-wrap"><table class="ticket-table"><thead><tr><th>Name</th><th>Email</th><th>Status</th><th></th></tr></thead><tbody id="engineer-rows"></tbody></table></div>
+            <div class="empty-state hidden" id="engineers-empty"><strong>No engineers yet</strong><p>Create support engineer accounts so they can pick up and resolve tickets.</p></div>
           </section>
+
           <footer class="page-footer"><span>© 2026 TiSaKa Creative Ventures LLP</span><span>Secure support portal</span><a href="mailto:info.tisakacv@gmail.com">Contact us</a></footer>
         </div>
       </main>
@@ -142,8 +171,8 @@
         <div class="modal-head"><div><div class="section-kicker">WE’RE READY TO HELP</div><h2>Raise a support ticket</h2><p>Share a few details and our team will get back to you.</p></div><button type="button" class="close-button" data-close="ticket-dialog" aria-label="Close">×</button></div>
         <div class="form-grid">
           <label class="trap-field" aria-hidden="true">Leave this field empty<input name="website" autocomplete="off" tabindex="-1" /></label>
-          <label class="field"><span>Serial number <em>*</em></span><input required name="serial" placeholder="e.g. 123456789012" /></label>
-          <label class="field"><span>Category <em>*</em></span><select required name="category" id="ticket-category"><option value="" disabled selected>Select a category</option><option>Add-on</option><option>Cloud</option><option>Customization</option><option>GST</option><option>Accounting</option><option>Inventory</option><option>Payroll</option></select></label>
+          <label class="field"><span>Serial number <em>*</em></span><input required name="serial" id="ticket-serial" placeholder="e.g. 123456789012" /></label>
+          <label class="field"><span>Service <em>*</em></span><select required name="category" id="ticket-category"><option value="" disabled selected>Enter serial to load services</option></select></label>
           <label class="field"><span>Your name <em>*</em></span><input required name="name" id="ticket-name" placeholder="Full name" /></label>
           <label class="field"><span>Phone number <em>*</em></span><input required name="phone" type="tel" placeholder="+91 00000 00000" /></label>
           <label class="field"><span>Email address <em>*</em></span><input required name="email" type="email" id="ticket-email" placeholder="you@company.com" /></label>

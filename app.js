@@ -12,8 +12,11 @@ let loginMode = "signin";
 let sentCodeEmail = "";
 let sentCodeName = "";
 let currentUser = null;
-const ticketSearch = { ticketId: "", firm: "", serial: "", category: "", dateFrom: "", dateTo: "", assignee: "" };
+const ticketSearch = { ticketId: "", firm: "", serial: "", category: "", dateFrom: "", dateTo: "", assignee: "", assignment: "" };
 const allCategories = ["Add-on", "Cloud", "Customization", "GST", "Accounting", "Inventory", "Payroll"];
+let firmCache = [];
+let engineerCache = [];
+let serialLookupTimer = null;
 
 function toast(message) {
   const node = $("#toast");
@@ -41,15 +44,41 @@ function setTicketAreaVisible(visible) {
   $('.nav-item[data-page="tickets"]').classList.toggle("hidden", !visible);
 }
 
-function setTicketCategories() {
+function isStaffUser(user = currentUser) {
+  return Boolean(user?.isAdmin || user?.isEngineer);
+}
+
+function fillTicketCategories(categories, preferred = "") {
   const select = $("#ticket-category");
-  const selected = select.value;
-  const allowed = currentUser && !currentUser.isAdmin && Array.isArray(currentUser.serviceCategories)
-    ? currentUser.serviceCategories : allCategories;
-  select.innerHTML = '<option value="" disabled>Select a category</option>' + allowed.map((item) => `<option>${escapeHtml(item)}</option>`).join("");
+  const allowed = Array.isArray(categories) ? categories.filter((item) => allCategories.includes(item)) : [];
+  const selected = preferred || select.value;
+  select.innerHTML = '<option value="" disabled selected>Select a service</option>' + allowed.map((item) => `<option>${escapeHtml(item)}</option>`).join("");
   if (allowed.includes(selected)) select.value = selected;
   else select.value = "";
   select.disabled = allowed.length === 0;
+}
+
+function setTicketCategories() {
+  if (currentUser && !isStaffUser(currentUser) && Array.isArray(currentUser.serviceCategories)) {
+    fillTicketCategories(currentUser.serviceCategories);
+    return;
+  }
+  fillTicketCategories([]);
+}
+
+async function loadServicesForSerial(serial) {
+  const value = String(serial || "").trim();
+  if (!realMode || value.length < 4) {
+    fillTicketCategories(currentUser && !isStaffUser(currentUser) ? (currentUser.serviceCategories || []) : []);
+    return;
+  }
+  try {
+    const result = await apiRequest(`/registry/services?serial=${encodeURIComponent(value)}`);
+    fillTicketCategories(result.firm?.serviceCategories || []);
+  } catch (error) {
+    fillTicketCategories([]);
+    if (!/not registered|not active/i.test(error.message)) toast(error.message);
+  }
 }
 
 async function adminApiRequest(path, options = {}) {
@@ -72,37 +101,221 @@ function formatExpiry(value) {
 }
 
 function firmStatusLabel(firm) {
-  const expiresOn = firm.expiresOn;
-  if (expiresOn) {
-    const expiry = new Date(`${expiresOn}T23:59:59`);
-    if (!Number.isNaN(expiry.getTime()) && expiry.getTime() < Date.now()) return "expired";
-  }
-  return firm.status || "active";
+  return firm.status === "inactive" ? "inactive" : "active";
+}
+
+function firmExpirySummary(firm) {
+  return [
+    `Cloud: ${formatExpiry(firm.expiresOnCloud)}`,
+    `Customisation: ${formatExpiry(firm.expiresOnCustomization)}`,
+    `Other: ${formatExpiry(firm.expiresOnOther || firm.expiresOn)}`,
+    firm.tssExpiresOn ? `TSS: ${formatExpiry(firm.tssExpiresOn)}` : "",
+  ].filter(Boolean).join("<br>");
+}
+
+function resetFirmForm() {
+  $("#firm-form")?.reset();
+  $("#firm-edit-key").value = "";
+  $("#firm-serial-input").disabled = false;
+  $("#save-firm").innerHTML = 'Add firm <span>→</span>';
+  $("#cancel-firm-edit").classList.add("hidden");
+  $("#firm-form-message").textContent = "";
+}
+
+function populateFirmForm(firm) {
+  $("#firm-edit-key").value = firm.serialKey || "";
+  $('#firm-form [name="firmName"]').value = firm.firmName || "";
+  $("#firm-serial-input").value = firm.serialNumber || firm.serialKey || "";
+  $("#firm-serial-input").disabled = true;
+  $('#firm-form [name="expiresOnCloud"]').value = firm.expiresOnCloud || "";
+  $('#firm-form [name="expiresOnCustomization"]').value = firm.expiresOnCustomization || "";
+  $('#firm-form [name="expiresOnOther"]').value = firm.expiresOnOther || firm.expiresOn || "";
+  $('#firm-form [name="tssExpiresOn"]').value = firm.tssExpiresOn || "";
+  $$('#firm-form [name="serviceCategories"]').forEach((input) => {
+    input.checked = (firm.serviceCategories || []).includes(input.value);
+  });
+  $("#save-firm").innerHTML = 'Save firm updates <span>→</span>';
+  $("#cancel-firm-edit").classList.remove("hidden");
+  $("#firm-form-message").textContent = `Editing ${firm.firmName}`;
+  $("#firm-form").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 async function loadFirms() {
   const { firms = [] } = await adminApiRequest("/firms");
+  firmCache = firms;
   $("#firm-count").textContent = String(firms.length).padStart(2, "0");
   $("#firm-rows").innerHTML = firms.map((firm) => {
     const status = firmStatusLabel(firm);
-    const statusClassName = status === "expired" ? "status-pending" : "status-closed";
-    return `<tr><td class="ticket-subject">${escapeHtml(firm.firmName)}</td><td>${escapeHtml(firm.serialNumber)}</td><td>${(firm.serviceCategories || []).map(escapeHtml).join(", ")}</td><td>${formatExpiry(firm.expiresOn)}</td><td><span class="status-pill ${statusClassName}">${escapeHtml(status)}</span></td></tr>`;
+    const statusClassName = status === "inactive" ? "status-pending" : "status-closed";
+    const toggleLabel = status === "inactive" ? "Activate" : "Deactivate";
+    return `<tr>
+      <td class="ticket-subject">${escapeHtml(firm.firmName)}</td>
+      <td>${escapeHtml(firm.serialNumber || firm.serialKey)}</td>
+      <td>${(firm.serviceCategories || []).map(escapeHtml).join(", ")}</td>
+      <td><div class="firm-expiry-stack">${firmExpirySummary(firm)}</div></td>
+      <td><span class="status-pill ${statusClassName}">${escapeHtml(status)}</span></td>
+      <td><div class="firm-row-actions">
+        <button type="button" class="button button-secondary" data-edit-firm="${escapeHtml(firm.serialKey)}">Edit</button>
+        <button type="button" class="button button-secondary" data-toggle-firm="${escapeHtml(firm.serialKey)}" data-next-status="${status === "inactive" ? "active" : "inactive"}">${toggleLabel}</button>
+      </div></td>
+    </tr>`;
   }).join("");
   $("#firms-empty").classList.toggle("hidden", firms.length > 0);
-  $(".customer-admin .ticket-table-wrap").classList.toggle("hidden", firms.length === 0);
+  $("#customers-panel .ticket-table-wrap").classList.toggle("hidden", firms.length === 0);
+  $$("[data-edit-firm]").forEach((button) => button.addEventListener("click", () => {
+    const firm = firmCache.find((item) => item.serialKey === button.dataset.editFirm);
+    if (firm) populateFirmForm(firm);
+  }));
+  $$("[data-toggle-firm]").forEach((button) => button.addEventListener("click", async () => {
+    try {
+      await adminApiRequest(`/firms/${encodeURIComponent(button.dataset.toggleFirm)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: button.dataset.nextStatus }),
+      });
+      await loadFirms();
+      toast(button.dataset.nextStatus === "active" ? "Firm activated" : "Firm deactivated");
+    } catch (error) {
+      toast(error.message);
+    }
+  }));
+}
+
+async function loadEngineers() {
+  const { engineers = [] } = await apiRequest("/engineers");
+  engineerCache = engineers;
+  $("#engineer-count").textContent = String(engineers.length).padStart(2, "0");
+  $("#engineer-rows").innerHTML = engineers.map((engineer) => {
+    const status = engineer.accountStatus || "active";
+    const next = status === "inactive" ? "active" : "inactive";
+    return `<tr>
+      <td class="ticket-subject">${escapeHtml(engineer.name)}</td>
+      <td>${escapeHtml(engineer.email)}</td>
+      <td><span class="status-pill ${status === "inactive" ? "status-pending" : "status-closed"}">${escapeHtml(status)}</span></td>
+      <td><button type="button" class="button button-secondary" data-toggle-engineer="${escapeHtml(engineer.email)}" data-next-status="${next}">${status === "inactive" ? "Activate" : "Deactivate"}</button></td>
+    </tr>`;
+  }).join("");
+  $("#engineers-empty").classList.toggle("hidden", engineers.length > 0);
+  $("#engineers-panel .ticket-table-wrap").classList.toggle("hidden", engineers.length === 0);
+  $$("[data-toggle-engineer]").forEach((button) => button.addEventListener("click", async () => {
+    try {
+      await apiRequest(`/engineers/${encodeURIComponent(button.dataset.toggleEngineer)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ accountStatus: button.dataset.nextStatus }),
+      });
+      await loadEngineers();
+      toast("Engineer account updated");
+    } catch (error) {
+      toast(error.message);
+    }
+  }));
+}
+
+function renderCustomerServicePanel(firm) {
+  if (!firm) {
+    $("#service-panel").classList.add("hidden");
+    return;
+  }
+  $("#service-panel").classList.remove("hidden");
+  $("#customer-serial").textContent = firm.serialNumber || firm.serialKey || currentUser?.tallySerialKey || "—";
+  $("#customer-firm-name").textContent = firm.firmName || currentUser?.firmName || "—";
+  const expiries = firm.expiries || {};
+  $("#expiry-grid").innerHTML = ["cloud", "customization", "other"].map((key) => {
+    const item = expiries[key] || {};
+    const status = item.status || "Active";
+    return `<article class="expiry-card"><span>${escapeHtml(item.label || key)}</span><strong>${formatExpiry(item.expiresOn)}</strong><span class="status-pill ${status === "Expired" ? "status-pending" : "status-closed"}">${escapeHtml(status)}</span></article>`;
+  }).join("");
+  const tss = firm.tssExpiresOn;
+  $("#tss-expiry-value").textContent = tss ? formatExpiry(tss) : "Not set";
+  const tssStatus = $("#tss-expiry-status");
+  if (tss) {
+    tssStatus.textContent = firm.tssStatus || "Active";
+    tssStatus.className = `status-pill ${firm.tssStatus === "Expired" ? "status-pending" : "status-closed"}`;
+    tssStatus.classList.remove("hidden");
+  } else {
+    tssStatus.textContent = "";
+    tssStatus.classList.add("hidden");
+  }
+}
+
+async function loadCustomerFirm() {
+  if (!realMode || !currentUser || isStaffUser(currentUser)) {
+    $("#service-panel").classList.add("hidden");
+    return;
+  }
+  try {
+    const result = await apiRequest("/me/firm");
+    renderCustomerServicePanel(result.firm);
+  } catch {
+    renderCustomerServicePanel({
+      serialNumber: currentUser.serialNumber || currentUser.tallySerialKey,
+      firmName: currentUser.firmName,
+      expiries: {
+        cloud: { label: "Cloud Services", expiresOn: "", status: "Active" },
+        customization: { label: "Customisation Services", expiresOn: "", status: "Active" },
+        other: { label: "Remaining Services", expiresOn: "", status: "Active" },
+      },
+    });
+  }
+}
+
+function syncHomeLayout(page = "overview") {
+  const onManage = page === "customers" || page === "engineers";
+  const onTickets = page === "tickets";
+  const guestHome = !currentUser && currentRole === "customer" && !onManage;
+  const signedCustomer = Boolean(currentUser) && !isStaffUser(currentUser);
+  $("#hero-banner")?.classList.toggle("hidden", !guestHome || onTickets);
+  $("#home-steps")?.classList.toggle("hidden", !guestHome || onTickets);
+  $("#welcome-row")?.classList.toggle("hidden", guestHome || onManage);
+  if (onManage) {
+    $("#stats-grid")?.classList.add("hidden");
+    $("#service-panel")?.classList.add("hidden");
+    $("#ticket-panel")?.classList.add("hidden");
+  } else if (onTickets) {
+    $("#stats-grid")?.classList.toggle("hidden", !currentUser);
+    $("#ticket-panel")?.classList.toggle("hidden", !currentUser);
+    if (signedCustomer) loadCustomerFirm();
+    else $("#service-panel")?.classList.add("hidden");
+  } else {
+    $("#stats-grid")?.classList.toggle("hidden", !currentUser);
+    $("#ticket-panel")?.classList.toggle("hidden", !currentUser);
+    if (signedCustomer) loadCustomerFirm();
+    else $("#service-panel")?.classList.add("hidden");
+  }
 }
 
 function showPage(page) {
-  const overviewParts = ["#hero-banner", "#stats-grid", "#ticket-panel", "#quick-help", ".page-footer"];
-  overviewParts.forEach((selector) => $(selector).classList.toggle("hidden", page === "customers" || (page === "tickets" && selector !== "#ticket-panel")));
+  syncHomeLayout(page);
   $("#customers-panel").classList.toggle("hidden", page !== "customers");
-  $("#welcome-eyebrow").textContent = page === "customers" ? "SUPPORT TEAM WORKSPACE" : currentRole === "agent" ? "SUPPORT TEAM WORKSPACE" : "CUSTOMER SPACE";
-  $("#page-title").innerHTML = page === "customers" ? 'Customer firms <span class="wave">✳</span>' : currentRole === "agent" ? `Good ${greetingForCurrentTime()}, TiSaKa support team <span class="wave">✳</span>` : `Good ${greetingForCurrentTime()}, ${escapeHtml(currentUser?.name?.split(/\s+/)[0] || "there")} <span class="wave">✳</span>`;
-  $("#page-subtitle").textContent = page === "customers" ? "Register each firm’s serial number, services, and expiry before users sign up." : page === "tickets" ? "Review your support requests and their latest updates." : currentRole === "agent" ? "Here’s what needs your attention across the support queue." : currentUser ? "Your support, all in one place. What can we help you with today?" : "Raise a ticket without signing in, or sign in to see your requests.";
-  $("#crumb-current").textContent = page === "customers" ? "Customers" : page === "tickets" ? "Tickets" : "Overview";
+  $("#engineers-panel").classList.toggle("hidden", page !== "engineers");
+  $(".page-footer")?.classList.toggle("hidden", page === "customers" || page === "engineers");
+  const staffLabel = currentRole === "engineer" ? "SUPPORT ENGINEER WORKSPACE" : "SUPPORT TEAM WORKSPACE";
+  $("#welcome-eyebrow").textContent = page === "customers" || page === "engineers" || currentRole !== "customer" ? staffLabel : "CUSTOMER SPACE";
+  const firstName = currentUser?.name?.split(/\s+/)[0] || "there";
+  $("#page-title").textContent = page === "customers"
+    ? "Customer firms"
+    : page === "engineers"
+      ? "Support engineers"
+      : currentRole === "agent"
+        ? `Good ${greetingForCurrentTime()}, TiSaKa admin`
+        : currentRole === "engineer"
+          ? `Good ${greetingForCurrentTime()}, ${firstName}`
+          : `Good ${greetingForCurrentTime()}, ${firstName}`;
+  $("#page-subtitle").textContent = page === "customers"
+    ? "Register each firm’s serial number, services, and expiry dates before users sign up."
+    : page === "engineers"
+      ? "Create and manage support engineer access for the ticket queue."
+      : page === "tickets"
+        ? "Review your support requests and their latest updates."
+        : currentRole === "agent"
+          ? "Here’s what needs your attention across the support queue."
+          : currentRole === "engineer"
+            ? "Pick up unassigned tickets or continue work on tickets assigned to you."
+            : "Your support, all in one place. What can we help you with today?";
+  $("#crumb-current").textContent = page === "customers" ? "Customers" : page === "engineers" ? "Engineers" : page === "tickets" ? "Tickets" : "Overview";
   $$('[data-page]').forEach((item) => item.classList.toggle("active", item.dataset.page === page));
   if (page === "customers") loadFirms().catch((error) => toast(error.message));
-  if (page === "tickets") $("#ticket-panel").scrollIntoView({ behavior: "smooth" });
+  if (page === "engineers") loadEngineers().catch((error) => toast(error.message));
+  if (page === "tickets") $("#ticket-panel")?.scrollIntoView({ behavior: "smooth" });
   if (page === "overview") window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -179,25 +392,46 @@ function ticketMatchesSearch(ticket) {
   return true;
 }
 
+function configureSearchFields() {
+  const customer = currentRole === "customer";
+  const engineer = currentRole === "engineer";
+  const admin = currentRole === "agent";
+  $("#search-ticket-id-field")?.classList.remove("hidden");
+  $("#search-serial-field")?.classList.toggle("hidden", customer);
+  $("#search-firm-field")?.classList.toggle("hidden", true);
+  $("#search-category-field")?.classList.toggle("hidden", true);
+  $("#search-date-from-field")?.classList.toggle("hidden", true);
+  $("#search-date-to-field")?.classList.toggle("hidden", true);
+  $("#search-assignee-field")?.classList.toggle("hidden", !admin);
+  $$('#filter-tabs [data-filter="mine"], #filter-tabs [data-filter="unassigned"]').forEach((tab) => {
+    tab.classList.toggle("hidden", !(engineer || admin));
+  });
+}
+
 function renderTickets() {
   const body = $("#ticket-rows");
-  $("#search-assignee-field")?.classList.toggle("hidden", currentRole !== "agent");
+  configureSearchFields();
+  const myEmail = String(currentUser?.email || "").toLowerCase();
   const filtered = tickets.filter((ticket) => {
-    const byStatus = currentFilter === "all" || (currentFilter === "closed" ? isResolved(ticket) : !isResolved(ticket));
+    let byStatus = true;
+    if (currentFilter === "closed") byStatus = isResolved(ticket);
+    else if (currentFilter === "open") byStatus = !isResolved(ticket);
+    else if (currentFilter === "mine") byStatus = String(ticket.assignee || "").toLowerCase() === myEmail;
+    else if (currentFilter === "unassigned") byStatus = !String(ticket.assignee || "").trim();
     return byStatus && ticketMatchesSearch(ticket);
   });
   $("#ticket-total").textContent = String(filtered.length).padStart(2, "0");
   $("#nav-count").textContent = tickets.filter((ticket) => !isResolved(ticket)).length;
   $("#open-stat").textContent = String(tickets.filter((ticket) => !isResolved(ticket)).length).padStart(2, "0");
-  const resolvedCount = tickets.filter(currentRole === "agent" ? isResolvedToday : isResolvedThisMonth).length;
+  const resolvedCount = tickets.filter(currentRole !== "customer" ? isResolvedToday : isResolvedThisMonth).length;
   $("#resolved-stat").textContent = String(resolvedCount).padStart(2, "0");
   $("#total-stat").textContent = String(tickets.length).padStart(2, "0");
   $("#empty-state").classList.toggle("hidden", filtered.length > 0);
-  $(".ticket-table-wrap").classList.toggle("hidden", filtered.length === 0);
+  $("#ticket-panel .ticket-table-wrap").classList.toggle("hidden", filtered.length === 0);
   body.innerHTML = filtered.map((ticket) => {
     const metaBits = [ticket.firmName, ticket.serial].filter(Boolean).map(escapeHtml);
     const meta = metaBits.length ? metaBits.join(" · ") : "—";
-    const assignee = currentRole === "agent" && ticket.assignee ? `<span class="ticket-category">Assigned: ${escapeHtml(ticket.assignee)}</span>` : "";
+    const assignee = currentRole !== "customer" && ticket.assignee ? `<span class="ticket-category">Assigned: ${escapeHtml(ticket.assignee)}</span>` : "";
     return `<tr data-ticket="${ticket.id}">
     <td class="ticket-id">${escapeHtml(ticket.id)}</td>
     <td class="ticket-subject">${escapeHtml(ticket.subject)}${ticket.category ? `<span class="ticket-category">${escapeHtml(ticket.category)}</span>` : ""}${assignee}</td>
@@ -216,30 +450,45 @@ function escapeHtml(value) {
 
 function setRole(role) {
   if (realMode && role === "agent" && !currentUser?.isAdmin) {
-    toast("Support team access is required");
+    toast("Admin access is required");
+    role = currentUser?.isEngineer ? "engineer" : "customer";
+  }
+  if (realMode && role === "engineer" && !(currentUser?.isEngineer || currentUser?.isAdmin)) {
+    toast("Support engineer access is required");
     role = "customer";
   }
   currentRole = role;
   $("#customers-nav").classList.toggle("hidden", !currentUser?.isAdmin);
-  $("#new-ticket").classList.toggle("hidden", Boolean(currentUser?.isAdmin));
-  if (currentUser?.isAdmin) $("#ticket-dialog").close();
-  document.body.classList.toggle("role-agent", role === "agent");
-  $("#welcome-eyebrow").textContent = role === "agent" ? "SUPPORT TEAM WORKSPACE" : "CUSTOMER SPACE";
+  $("#engineers-nav").classList.toggle("hidden", !currentUser?.isAdmin);
+  $("#new-ticket").classList.toggle("hidden", isStaffUser(currentUser));
+  if (isStaffUser(currentUser)) $("#ticket-dialog").close();
+  document.body.classList.toggle("role-agent", role === "agent" || role === "engineer");
+  $("#welcome-eyebrow").textContent = role === "customer" ? "CUSTOMER SPACE" : role === "engineer" ? "SUPPORT ENGINEER WORKSPACE" : "SUPPORT TEAM WORKSPACE";
   const firstName = currentUser?.name?.split(/\s+/)[0] || currentUser?.email?.split("@")[0] || "there";
   const greeting = greetingForCurrentTime();
-  $("#page-title").innerHTML = role === "agent" ? `Good ${greeting}, TiSaKa support team <span class="wave">✳</span>` : currentUser ? `Good ${greeting}, ${escapeHtml(firstName)} <span class="wave">✳</span>` : 'Welcome to TiSaKa support <span class="wave">✳</span>';
-  $("#page-subtitle").textContent = role === "agent" ? "Here’s what needs your attention across the support queue." : currentUser ? "View your tickets, read comments, and add updates anytime." : "Raise a ticket without signing in, or sign in to track and reply on your requests.";
-  $("#profile-name").textContent = role === "agent" ? "TiSaKa Support" : currentUser?.name || "Guest";
-  $("#profile-email").textContent = role === "agent" ? "support team" : currentUser?.email || "Not signed in";
-  const initials = role === "agent" ? "TS" : userInitials(currentUser);
+  $("#page-title").textContent = role === "agent"
+    ? `Good ${greeting}, TiSaKa admin`
+    : currentUser
+      ? `Good ${greeting}, ${firstName}`
+      : "Welcome to TiSaKa support";
+  $("#page-subtitle").textContent = role === "agent"
+    ? "Here’s what needs your attention across the support queue."
+    : role === "engineer"
+      ? "Pick up unassigned tickets or continue work on tickets assigned to you."
+      : currentUser
+        ? "View your tickets, read comments, and add updates anytime."
+        : "Raise a ticket without signing in, or sign in to track and reply on your requests.";
+  $("#profile-name").textContent = currentUser?.name || "Guest";
+  $("#profile-email").textContent = currentUser?.email || "Not signed in";
+  const initials = userInitials(currentUser) || (role === "agent" ? "TS" : "");
   const avatarContent = initials || '<svg class="user-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"></circle><path d="M4 21a8 8 0 0 1 16 0z"></path></svg>';
   $(".avatar-user").innerHTML = avatarContent;
   $(".top-avatar").innerHTML = avatarContent;
-  $("#hero-banner").classList.toggle("hidden", role === "agent");
-  $("#stats-grid .stat-card:nth-child(1) .stat-top span:first-child").textContent = role === "agent" ? "Needs attention" : "Open tickets";
-  $("#stats-grid .stat-card:nth-child(2) .stat-top span:first-child").textContent = role === "agent" ? "Resolved today" : "Resolved this month";
-  $("#ticket-heading").childNodes[0].textContent = role === "agent" ? "Team queue " : "Recent tickets ";
-  $("#crumb-current").textContent = role === "agent" ? "Team queue" : "Overview";
+  $("#stats-grid .stat-card:nth-child(1) .stat-top span:first-child").textContent = role === "customer" ? "Open tickets" : "Needs attention";
+  $("#stats-grid .stat-card:nth-child(2) .stat-top span:first-child").textContent = role === "customer" ? "Resolved this month" : "Resolved today";
+  $("#ticket-heading").childNodes[0].textContent = role === "customer" ? "Recent tickets " : "Team queue ";
+  $("#crumb-current").textContent = role === "customer" ? "Overview" : "Team queue";
+  syncHomeLayout(currentUser && !isStaffUser(currentUser) ? "tickets" : "overview");
   renderTickets();
 }
 
@@ -260,23 +509,36 @@ async function loadTickets() {
   renderTickets();
 }
 
-async function finishSignIn(payload) {
-  sessionStorage.setItem("tisaka-session", payload.token);
-  currentUser = { ...payload.user, isAdmin: payload.user.role === "admin" };
+function applySignedInUser(user) {
+  currentUser = {
+    ...user,
+    isAdmin: user.role === "admin",
+    isEngineer: user.role === "engineer",
+  };
   setTicketAreaVisible(true);
   $("#sign-in-button").textContent = "Sign out";
   $(".preview-badge").classList.add("hidden");
-  $(".role-switch").classList.toggle("hidden", !currentUser.isAdmin);
-  $("#role-select").value = currentUser.isAdmin ? "agent" : "customer";
+  $(".role-switch").classList.add("hidden");
   $("#ticket-email").value = currentUser.email;
   $("#ticket-name").value = currentUser.name;
   if (currentUser.tallySerialKey) {
-    const serialInput = $('#ticket-form [name="serial"]');
-    if (serialInput) serialInput.value = currentUser.tallySerialKey;
+    const serialInput = $("#ticket-serial");
+    if (serialInput) {
+      serialInput.value = currentUser.tallySerialKey;
+      serialInput.readOnly = true;
+    }
   }
   setTicketCategories();
-  setRole(currentUser.isAdmin ? "agent" : "customer");
+  const role = currentUser.isAdmin ? "agent" : currentUser.isEngineer ? "engineer" : "customer";
+  $("#role-select").value = role;
+  setRole(role);
+}
+
+async function finishSignIn(payload) {
+  sessionStorage.setItem("tisaka-session", payload.token);
+  applySignedInUser(payload.user);
   try { await loadTickets(); } catch (error) { toast(error.message); }
+  if (!isStaffUser(currentUser)) await loadCustomerFirm();
   $("#login-dialog").close();
   if (!currentUser.isAdmin) showPage("tickets");
   toast("You’re signed in securely.");
@@ -358,69 +620,69 @@ async function openTicket(id) {
   if (!ticket) return;
   const resolved = isResolved(ticket);
   const categoryMeta = ticket.category ? `${escapeHtml(ticket.category)} · ` : "";
-  const commentForm = realMode && currentUser && !resolved
-    ? `<form class="reply-form" id="reply-form"><label class="field"><span>Add a comment</span><textarea name="message" rows="3" required placeholder="Share an update or ask a follow-up question…"></textarea></label><button class="button button-primary" type="submit">Post comment <span>→</span></button></form>`
+  const canUpdate = realMode && currentUser && (!resolved || currentRole !== "customer");
+  const staffView = currentRole === "agent" || currentRole === "engineer";
+  const unassigned = !String(ticket.assignee || "").trim();
+  const mine = String(ticket.assignee || "").toLowerCase() === String(currentUser?.email || "").toLowerCase();
+  const commentForm = canUpdate
+    ? `<form class="reply-form" id="reply-form">
+        <label class="field"><span>Add an update</span><textarea name="message" rows="3" ${staffView ? "" : "required"} placeholder="Share an update or ask a follow-up question…"></textarea></label>
+        ${staffView ? `<label class="field"><span>Status</span><select id="ticket-status"><option value="">Keep current (${escapeHtml(ticket.status || "Open")})</option><option>Open</option><option>In Progress</option><option>Waiting on Customer</option><option>Resolved</option></select></label>
+        ${currentRole === "agent" ? `<label class="field"><span>Assignee email</span><input id="ticket-assignee" value="${escapeHtml(ticket.assignee || "")}" placeholder="engineer@company.com" /></label>` : ""}` : ""}
+        <div class="update-ticket-actions">
+          <button class="button button-primary" type="submit">Update ticket <span>→</span></button>
+          ${staffView && (unassigned || (currentRole === "engineer" && !mine)) ? `<button class="button button-secondary" type="button" id="assign-to-me">Assign to me</button>` : ""}
+        </div>
+      </form>`
     : resolved
       ? `<div class="thread-empty">This ticket is resolved. Raise a new ticket if you need more help.</div>`
       : "";
   const detailBits = [
     ticket.firmName ? `Firm: ${escapeHtml(ticket.firmName)}` : "",
     ticket.serial ? `Serial: ${escapeHtml(ticket.serial)}` : "",
-    ticket.assignee ? `Assignee: ${escapeHtml(ticket.assignee)}` : "",
+    ticket.assignee ? `Assignee: ${escapeHtml(ticket.assignee)}` : "Unassigned",
   ].filter(Boolean).join(" · ");
-  const agentActions = currentRole === "agent"
-    ? `<div class="agent-controls"><label class="field"><span>Assignee email</span><input id="ticket-assignee" value="${escapeHtml(ticket.assignee || "")}" placeholder="agent@company.com" /></label><div class="modal-actions status-actions"><button class="button button-secondary" data-status="Open" type="button">Open</button><button class="button button-secondary" data-status="In Progress" type="button">In Progress</button><button class="button button-secondary" data-status="Waiting on Customer" type="button">Waiting on customer</button><button class="button button-primary" data-status="Resolved" type="button">Mark resolved ✓</button></div><button class="button button-secondary" id="save-assignee" type="button">Save assignee</button></div>`
-    : "";
-  $("#detail-content").innerHTML = `<div class="section-kicker">TICKET ${escapeHtml(ticket.id)}</div><h2 class="detail-title">${escapeHtml(ticket.subject)}</h2><div class="detail-meta">${categoryMeta}Updated ${escapeHtml(displayUpdate(ticket))}${detailBits ? ` · ${detailBits}` : ""}</div><div style="margin-top:14px"><span class="status-pill ${statusClass(ticket.status)}">${escapeHtml(displayStatus(ticket.status))}</span></div><div class="detail-block"><strong>CONVERSATION</strong>${renderConversation(messages)}</div>${commentForm}${agentActions}`;
+  $("#detail-content").innerHTML = `<div class="section-kicker">TICKET ${escapeHtml(ticket.id)}</div><h2 class="detail-title">${escapeHtml(ticket.subject)}</h2><div class="detail-meta">${categoryMeta}Updated ${escapeHtml(displayUpdate(ticket))}${detailBits ? ` · ${detailBits}` : ""}</div><div style="margin-top:14px"><span class="status-pill ${statusClass(ticket.status)}">${escapeHtml(displayStatus(ticket.status))}</span></div><div class="detail-block"><strong>CONVERSATION</strong>${renderConversation(messages)}</div>${commentForm}`;
   $("#detail-dialog").showModal();
-  $$("[data-status]").forEach((button) => button.addEventListener("click", () => {
-    const assignee = $("#ticket-assignee")?.value.trim() || "";
-    updateTicket(id, button.dataset.status, assignee);
-  }));
-  $("#save-assignee")?.addEventListener("click", () => {
-    const assignee = $("#ticket-assignee")?.value.trim() || "";
-    updateTicket(id, "", assignee, true);
+  $("#assign-to-me")?.addEventListener("click", async () => {
+    try {
+      await apiRequest(`/tickets/${encodeURIComponent(id)}/assign-me`, { method: "POST", body: "{}" });
+      await loadTickets();
+      await openTicket(id);
+      toast("Ticket assigned to you");
+    } catch (error) {
+      toast(error.message);
+    }
   });
   $("#reply-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const submit = event.currentTarget.querySelector('button[type="submit"]');
-    const form = new FormData(event.currentTarget);
+    const formEl = event.currentTarget;
+    const submit = formEl.querySelector('button[type="submit"]');
+    const form = new FormData(formEl);
+    const message = String(form.get("message") || "").trim();
     submit.disabled = true;
     try {
-      const result = await apiRequest(`/tickets/${encodeURIComponent(id)}/messages`, { method: "POST", body: JSON.stringify({ message: form.get("message") }) });
-      const local = tickets.find((item) => item.id === id);
-      if (local) {
-        local.status = result.status || local.status;
-        local.updated = "Just now";
-        local.updatedAt = result.createdAt || local.updatedAt;
+      if (staffView) {
+        const payload = {};
+        if (message) payload.message = message;
+        const status = $("#ticket-status")?.value || "";
+        if (status) payload.status = status;
+        if (currentRole === "agent") payload.assignee = $("#ticket-assignee")?.value.trim() || "";
+        if (!payload.message && !payload.status && currentRole !== "agent") throw new Error("Add a comment or choose a status.");
+        await apiRequest(`/tickets/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(payload) });
+        toast("Ticket updated");
+      } else {
+        if (!message) throw new Error("A comment is required.");
+        await apiRequest(`/tickets/${encodeURIComponent(id)}/messages`, { method: "POST", body: JSON.stringify({ message }) });
+        toast("Update sent");
       }
+      await loadTickets();
       await openTicket(id);
-      if (realMode) await loadTickets();
-      toast(currentRole === "agent" ? "Reply sent to customer" : "Comment added");
     } catch (error) {
       toast(error.message);
       submit.disabled = false;
     }
   });
-}
-
-async function updateTicket(id, status, assignee = "", assigneeOnly = false) {
-  const ticket = tickets.find((item) => item.id === id);
-  if (!ticket) return;
-  const payload = {};
-  if (!assigneeOnly && status) payload.status = status;
-  if (assigneeOnly || assignee !== undefined) payload.assignee = assignee;
-  if (realMode) {
-    try { await apiRequest(`/tickets/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(payload) }); }
-    catch (error) { toast(error.message); return; }
-  }
-  if (payload.status) ticket.status = payload.status;
-  if ("assignee" in payload) ticket.assignee = payload.assignee;
-  ticket.updated = "Just now";
-  $("#detail-dialog").close();
-  if (realMode) await loadTickets();
-  renderTickets();
-  toast(assigneeOnly ? `Assignee updated for ${id}` : `Ticket ${id} updated`);
 }
 
 function openLogin() {
@@ -483,19 +745,35 @@ $("#sign-in-button").addEventListener("click", async () => {
     setRole("customer");
     $("#new-ticket").classList.remove("hidden");
     $("#customers-panel").classList.add("hidden");
-    $("#hero-banner").classList.remove("hidden");
-    $("#quick-help").classList.remove("hidden");
-    $(".page-footer").classList.remove("hidden");
-    $$('[data-page]').forEach((item) => item.classList.toggle("active", item.dataset.page === "overview"));
-    $("#page-title").innerHTML = 'Welcome to TiSaKa support <span class="wave">✳</span>';
-    $("#page-subtitle").textContent = "Raise a ticket without signing in, or sign in to track and reply on your requests.";
+    $("#engineers-panel").classList.add("hidden");
+    const serialInput = $("#ticket-serial");
+    if (serialInput) serialInput.readOnly = false;
+    showPage("overview");
     toast("You’re signed out.");
   } catch (error) { toast(error.message); }
 });
+function openDialogAfterClose(dialog) {
+  if (!dialog) return;
+  const open = () => {
+    try {
+      if (!dialog.open) dialog.showModal();
+    } catch {
+      try {
+        dialog.close();
+        dialog.showModal();
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+  // Closing one <dialog> and opening another in the same turn can fail in Chromium.
+  requestAnimationFrame(() => setTimeout(open, 0));
+}
+
 function showTicketSuccess(ticketId) {
-  $("#created-ticket-id").textContent = ticketId;
+  $("#created-ticket-id").textContent = ticketId || "—";
   $("#copy-ticket-id").textContent = "Copy";
-  $("#ticket-success-dialog").showModal();
+  openDialogAfterClose($("#ticket-success-dialog"));
 }
 
 function isServiceExpiredError(message) {
@@ -505,7 +783,7 @@ function isServiceExpiredError(message) {
 function showServiceExpired(message) {
   $("#service-expired-message").textContent = message || "Your service has expired. Please contact TiSaKa support to renew before raising a ticket.";
   $("#ticket-dialog").close();
-  $("#service-expired-dialog").showModal();
+  openDialogAfterClose($("#service-expired-dialog"));
 }
 
 async function copyTicketId() {
@@ -519,20 +797,35 @@ async function copyTicketId() {
   }
 }
 
-$("#new-ticket").addEventListener("click", () => {
-  if (currentUser?.isAdmin) {
+function openRaiseTicket() {
+  if (isStaffUser(currentUser)) {
     toast("Support team accounts manage the queue and cannot raise tickets.");
     return;
   }
   $("#ticket-email").value = currentUser?.email || "";
   $("#ticket-name").value = currentUser?.name || "";
-  if (currentUser?.tallySerialKey) $('#ticket-form [name="serial"]').value = currentUser.tallySerialKey;
+  const serialInput = $("#ticket-serial");
+  if (currentUser?.tallySerialKey) {
+    serialInput.value = currentUser.tallySerialKey;
+    serialInput.readOnly = true;
+    loadServicesForSerial(currentUser.tallySerialKey);
+  } else {
+    serialInput.readOnly = false;
+    fillTicketCategories([]);
+  }
   $("#ticket-dialog").showModal();
+}
+$("#new-ticket").addEventListener("click", openRaiseTicket);
+$("#ticket-serial")?.addEventListener("input", (event) => {
+  clearTimeout(serialLookupTimer);
+  const value = event.target.value;
+  serialLookupTimer = setTimeout(() => loadServicesForSerial(value), 350);
 });
 $("#copy-ticket-id").addEventListener("click", () => { copyTicketId().catch(() => {}); });
 $("#ticket-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const form = new FormData(event.currentTarget);
+  const formEl = event.currentTarget;
+  const form = new FormData(formEl);
   if (realMode) {
     const payload = Object.fromEntries(form.entries());
     payload.notify = form.get("notify") === "on";
@@ -542,15 +835,21 @@ $("#ticket-form").addEventListener("submit", async (event) => {
     }
     try {
       const created = await apiRequest("/tickets", { method: "POST", body: JSON.stringify(payload) });
-      event.currentTarget.reset();
+      // Keep a stable form reference — event.currentTarget is null after await.
+      formEl.reset();
       $("#ticket-dialog").close();
       currentFilter = "all";
       $$(".filter-tab").forEach((tab) => tab.classList.toggle("active", tab.dataset.filter === "all"));
-      if (currentUser) {
-        await loadTickets();
-        showPage("tickets");
-      }
+      // Show confirmation first so a ticket-list refresh failure cannot hide it.
       showTicketSuccess(created.ticketId);
+      if (currentUser) {
+        try {
+          await loadTickets();
+          showPage("tickets");
+        } catch (refreshError) {
+          toast(refreshError.message);
+        }
+      }
     } catch (error) {
       if (isServiceExpiredError(error.message)) showServiceExpired(error.message);
       else toast(error.message);
@@ -559,7 +858,7 @@ $("#ticket-form").addEventListener("submit", async (event) => {
   }
   const id = `TSK-${tickets.length + 1}-${new Date().getFullYear()}`;
   tickets.unshift({ id, subject: form.get("subject"), category: form.get("category"), updated: "Just now", status: "Open", description: form.get("description") });
-  event.currentTarget.reset();
+  formEl.reset();
   $("#ticket-dialog").close();
   currentFilter = "all";
   $$(".filter-tab").forEach((tab) => tab.classList.toggle("active", tab.dataset.filter === "all"));
@@ -583,16 +882,55 @@ $("#firm-form").addEventListener("submit", async (event) => {
   const form = new FormData(formElement);
   const submit = $("#save-firm");
   const message = $("#firm-form-message");
+  const editKey = $("#firm-edit-key").value.trim();
+  const payload = {
+    firmName: form.get("firmName"),
+    serialNumber: form.get("serialNumber"),
+    expiresOnCloud: form.get("expiresOnCloud") || "",
+    expiresOnCustomization: form.get("expiresOnCustomization") || "",
+    expiresOnOther: form.get("expiresOnOther"),
+    tssExpiresOn: form.get("tssExpiresOn") || "",
+    serviceCategories: form.getAll("serviceCategories"),
+  };
   submit.disabled = true; message.textContent = "";
   try {
-    await adminApiRequest("/firms", { method: "POST", body: JSON.stringify({ firmName: form.get("firmName"), serialNumber: form.get("serialNumber"), expiresOn: form.get("expiresOn"), serviceCategories: form.getAll("serviceCategories") }) });
-    formElement.reset();
-    message.textContent = "Firm added. Its users can now sign up with this serial number until the expiry date.";
+    if (editKey) {
+      await adminApiRequest(`/firms/${encodeURIComponent(editKey)}`, { method: "PATCH", body: JSON.stringify(payload) });
+      message.textContent = "Firm updated.";
+    } else {
+      await adminApiRequest("/firms", { method: "POST", body: JSON.stringify(payload) });
+      message.textContent = "Firm added. Its users can now sign up with this serial number.";
+    }
+    resetFirmForm();
     await loadFirms();
   } catch (error) { message.textContent = error.message; }
   finally { submit.disabled = false; }
 });
+$("#cancel-firm-edit")?.addEventListener("click", () => resetFirmForm());
 $("#refresh-firms").addEventListener("click", () => loadFirms().catch((error) => toast(error.message)));
+$("#engineer-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const formElement = event.currentTarget;
+  const form = new FormData(formElement);
+  const submit = $("#save-engineer");
+  const message = $("#engineer-form-message");
+  submit.disabled = true; message.textContent = "";
+  try {
+    await apiRequest("/engineers", {
+      method: "POST",
+      body: JSON.stringify({
+        name: form.get("name"),
+        email: form.get("email"),
+        password: form.get("password"),
+      }),
+    });
+    formElement.reset();
+    message.textContent = "Support engineer account created.";
+    await loadEngineers();
+  } catch (error) { message.textContent = error.message; }
+  finally { submit.disabled = false; }
+});
+$("#refresh-engineers")?.addEventListener("click", () => loadEngineers().catch((error) => toast(error.message)));
 
 
 $("#view-all").addEventListener("click", () => { $("#ticket-panel").scrollIntoView({ behavior: "smooth" }); $("#crumb-current").textContent = "Tickets"; });
@@ -621,13 +959,8 @@ $("#clear-ticket-search")?.addEventListener("click", () => {
   $("#ticket-search")?.reset();
   syncTicketSearchFromForm();
 });
-$$('[data-page-link]').forEach((button) => button.addEventListener("click", () => {
-  $("#crumb-current").textContent = "Help centre";
-  toast("Help guides are coming soon");
-}));
 $$('[data-page]').forEach((button) => button.addEventListener("click", () => {
-  if (button.dataset.page === "help") { toast("Help guides are coming soon"); return; }
-  if (button.dataset.page === "customers" && !currentUser?.isAdmin) return;
+  if ((button.dataset.page === "customers" || button.dataset.page === "engineers") && !currentUser?.isAdmin) return;
   showPage(button.dataset.page);
   setSidebarOpen(false);
 }));
@@ -649,23 +982,20 @@ async function initializePortal() {
     $("#sign-in-button").innerHTML = 'Sign in <span>↗</span>';
     $("#profile-name").textContent = "Guest";
     $("#profile-email").textContent = "Not signed in";
-    $("#page-title").innerHTML = 'Welcome to TiSaKa support <span class="wave">✳</span>';
+    $("#page-title").textContent = "Welcome to TiSaKa support";
     $("#page-subtitle").textContent = "Raise a ticket without signing in, or sign in to track and reply on your requests.";
     renderTickets();
+    syncHomeLayout("overview");
     const token = sessionStorage.getItem("tisaka-session");
     if (token) {
       try {
-        const result = await apiRequest("/auth/me"); currentUser = result.user;
-        currentUser.isAdmin = currentUser.role === "admin";
-        setTicketCategories();
-        setTicketAreaVisible(true);
-        $("#sign-in-button").textContent = "Sign out";
-        $(".role-switch").classList.toggle("hidden", !currentUser.isAdmin);
-        $("#role-select").value = currentUser.isAdmin ? "agent" : "customer";
-        setRole(currentUser.isAdmin ? "agent" : "customer");
+        const result = await apiRequest("/auth/me");
+        applySignedInUser(result.user);
         await loadTickets();
+        if (!isStaffUser(currentUser)) await loadCustomerFirm();
         if (!currentUser.isAdmin) showPage("tickets");
-      } catch { sessionStorage.removeItem("tisaka-session"); currentUser = null; }
+        else showPage("overview");
+      } catch { sessionStorage.removeItem("tisaka-session"); currentUser = null; syncHomeLayout("overview"); }
     }
   } finally {
     document.body.classList.remove("auth-pending");

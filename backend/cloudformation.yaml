@@ -228,7 +228,7 @@ Resources:
       Cors:
         AllowOrigins:
           - !Sub 'https://${SiteDistribution.DomainName}'
-        AllowMethods: [GET, POST]
+        AllowMethods: [GET, POST, PUT, PATCH, DELETE]
         AllowHeaders: [authorization, content-type]
         MaxAge: 600
 

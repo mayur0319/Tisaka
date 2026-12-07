@@ -1,4 +1,3 @@
-import hashlib
 import json
 import os
 import re
@@ -13,6 +12,11 @@ TABLE_NAME = os.environ["CUSTOMER_REGISTRY_TABLE"]
 AUTH_API_URL = os.environ["AUTH_API_URL"].rstrip("/")
 table = boto3.resource("dynamodb").Table(TABLE_NAME)
 ALLOWED_CATEGORIES = {"Add-on", "Cloud", "Customization", "GST", "Accounting", "Inventory", "Payroll"}
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+FIRM_PROJECTION = (
+    "#key, serialNumber, firmName, serviceCategories, #status, createdAt, updatedAt, "
+    "expiresOn, expiresOnCloud, expiresOnCustomization, expiresOnOther, tssExpiresOn"
+)
 
 
 class ApiError(Exception):
@@ -76,20 +80,39 @@ def require_admin(event):
     return profile
 
 
-DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-
-def parse_expiry(value):
+def parse_expiry(value, required=False, label="expiry date"):
     raw = clean(value, 10)
     if not raw:
+        if required:
+            raise ApiError(400, f"Enter the {label}.")
         return ""
     if not DATE_RE.fullmatch(raw):
-        raise ApiError(400, "Enter expiry as a valid date.")
+        raise ApiError(400, f"Enter a valid {label}.")
     try:
         datetime.strptime(raw, "%Y-%m-%d")
     except ValueError as exc:
-        raise ApiError(400, "Enter expiry as a valid date.") from exc
+        raise ApiError(400, f"Enter a valid {label}.") from exc
     return raw
+
+
+def normalize_firm(item):
+    if not item:
+        return item
+    other = clean(item.get("expiresOnOther"), 10) or clean(item.get("expiresOn"), 10)
+    return {
+        "serialKey": item.get("serialKey", ""),
+        "serialNumber": item.get("serialNumber", ""),
+        "firmName": item.get("firmName", ""),
+        "serviceCategories": item.get("serviceCategories") or [],
+        "status": item.get("status") or "active",
+        "createdAt": item.get("createdAt", ""),
+        "updatedAt": item.get("updatedAt", ""),
+        "expiresOnCloud": clean(item.get("expiresOnCloud"), 10),
+        "expiresOnCustomization": clean(item.get("expiresOnCustomization"), 10),
+        "expiresOnOther": other,
+        "expiresOn": other,
+        "tssExpiresOn": clean(item.get("tssExpiresOn"), 10),
+    }
 
 
 def list_firms():
@@ -97,19 +120,31 @@ def list_firms():
     items = []
     for page in paginator.paginate(
         TableName=TABLE_NAME,
-        ProjectionExpression="#key, serialNumber, firmName, serviceCategories, #status, createdAt, expiresOn",
+        ProjectionExpression=FIRM_PROJECTION,
         ExpressionAttributeNames={"#key": "serialKey", "#status": "status"},
     ):
-        items.extend(page.get("Items", []))
+        items.extend(normalize_firm(item) for item in page.get("Items", []))
     items.sort(key=lambda item: item.get("firmName", "").casefold())
     return items
+
+
+def get_firm(serial_key):
+    item = table.get_item(Key={"serialKey": serial_key}, ConsistentRead=True).get("Item")
+    return normalize_firm(item) if item else None
 
 
 def create_firm(body, admin):
     firm_name = clean(body.get("firmName"), 180)
     serial_number = clean(body.get("serialNumber"), 100)
     serial_key = normalize_serial(serial_number)
-    expires_on = parse_expiry(body.get("expiresOn"))
+    expires_cloud = parse_expiry(body.get("expiresOnCloud"), label="Cloud services expiry")
+    expires_custom = parse_expiry(body.get("expiresOnCustomization"), label="Customisation services expiry")
+    expires_other = parse_expiry(
+        body.get("expiresOnOther") or body.get("expiresOn"),
+        required=True,
+        label="Other services expiry",
+    )
+    tss_expires = parse_expiry(body.get("tssExpiresOn"), label="TSS expiry")
     supplied = body.get("serviceCategories")
     if not isinstance(supplied, list):
         supplied = []
@@ -117,18 +152,24 @@ def create_firm(body, admin):
     if not firm_name:
         raise ApiError(400, "Enter the firm name.")
     if len(serial_key) < 4:
-        raise ApiError(400, "Enter a valid Tally serial number.")
-    if not expires_on:
-        raise ApiError(400, "Enter the customer expiry date.")
+        raise ApiError(400, "Enter a valid serial number.")
     if not categories:
         raise ApiError(400, "Select at least one service category.")
+    if "Cloud" in categories and not expires_cloud:
+        raise ApiError(400, "Enter the Cloud services expiry date.")
+    if "Customization" in categories and not expires_custom:
+        raise ApiError(400, "Enter the Customisation services expiry date.")
     current = now_iso()
     item = {
         "serialKey": serial_key,
         "serialNumber": serial_number,
         "firmName": firm_name,
         "serviceCategories": categories,
-        "expiresOn": expires_on,
+        "expiresOn": expires_other,
+        "expiresOnOther": expires_other,
+        "expiresOnCloud": expires_cloud,
+        "expiresOnCustomization": expires_custom,
+        "tssExpiresOn": tss_expires,
         "status": "active",
         "createdAt": current,
         "updatedAt": current,
@@ -138,9 +179,72 @@ def create_firm(body, admin):
         table.put_item(Item=item, ConditionExpression="attribute_not_exists(serialKey)")
     except ClientError as exc:
         if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
-            raise ApiError(409, "That Tally serial number is already registered.")
+            raise ApiError(409, "That serial number is already registered.")
         raise
-    return item
+    return normalize_firm(item)
+
+
+def update_firm(serial_key, body):
+    existing = table.get_item(Key={"serialKey": serial_key}, ConsistentRead=True).get("Item")
+    if not existing:
+        raise ApiError(404, "Firm not found.")
+    updates = ["updatedAt = :now"]
+    values = {":now": now_iso()}
+    names = {}
+
+    if "firmName" in body:
+        firm_name = clean(body.get("firmName"), 180)
+        if not firm_name:
+            raise ApiError(400, "Enter the firm name.")
+        updates.append("firmName = :firmName")
+        values[":firmName"] = firm_name
+
+    if "serviceCategories" in body:
+        supplied = body.get("serviceCategories")
+        if not isinstance(supplied, list):
+            raise ApiError(400, "Select at least one service category.")
+        categories = list(dict.fromkeys(clean(value, 80) for value in supplied if clean(value, 80) in ALLOWED_CATEGORIES))
+        if not categories:
+            raise ApiError(400, "Select at least one service category.")
+        updates.append("serviceCategories = :categories")
+        values[":categories"] = categories
+
+    if "status" in body:
+        status = clean(body.get("status"), 20).lower()
+        if status not in {"active", "inactive"}:
+            raise ApiError(400, "Status must be active or inactive.")
+        updates.append("#status = :status")
+        names["#status"] = "status"
+        values[":status"] = status
+
+    if "expiresOnCloud" in body:
+        updates.append("expiresOnCloud = :cloud")
+        values[":cloud"] = parse_expiry(body.get("expiresOnCloud"), label="Cloud services expiry")
+    if "expiresOnCustomization" in body:
+        updates.append("expiresOnCustomization = :custom")
+        values[":custom"] = parse_expiry(body.get("expiresOnCustomization"), label="Customisation services expiry")
+    if "expiresOnOther" in body or "expiresOn" in body:
+        other = parse_expiry(body.get("expiresOnOther") or body.get("expiresOn"), label="Other services expiry")
+        updates.append("expiresOnOther = :other")
+        updates.append("expiresOn = :other")
+        values[":other"] = other
+    if "tssExpiresOn" in body:
+        updates.append("tssExpiresOn = :tss")
+        values[":tss"] = parse_expiry(body.get("tssExpiresOn"), label="TSS expiry")
+
+    if len(updates) == 1:
+        raise ApiError(400, "No firm updates were provided.")
+
+    args = {
+        "Key": {"serialKey": serial_key},
+        "UpdateExpression": "SET " + ", ".join(updates),
+        "ExpressionAttributeValues": values,
+        "ReturnValues": "ALL_NEW",
+    }
+    if names:
+        args["ExpressionAttributeNames"] = names
+    result = table.update_item(**args)
+    return normalize_firm(result.get("Attributes") or existing)
 
 
 def handler(event, context):
@@ -155,6 +259,15 @@ def handler(event, context):
         if method == "POST" and path == "/firms":
             item = create_firm(parse_body(event), admin)
             return response(201, {"firm": item})
+        firm_match = re.fullmatch(r"/firms/([A-Za-z0-9]+)", path)
+        if firm_match and method == "GET":
+            firm = get_firm(firm_match.group(1))
+            if not firm:
+                raise ApiError(404, "Firm not found.")
+            return response(200, {"firm": firm})
+        if firm_match and method == "PATCH":
+            firm = update_firm(firm_match.group(1), parse_body(event))
+            return response(200, {"firm": firm})
         raise ApiError(404, "Not found.")
     except ApiError as exc:
         return response(exc.status, {"message": exc.message})

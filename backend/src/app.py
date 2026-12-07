@@ -24,6 +24,7 @@ ADMIN_EMAILS = {
     for value in os.environ.get("ADMIN_EMAILS", ADMIN_EMAIL).split(",")
     if value.strip()
 }
+PORTAL_URL = (os.environ.get("ALLOWED_ORIGIN") or os.environ.get("PORTAL_URL") or "").rstrip("/")
 OTP_PEPPER = os.environ["OTP_PEPPER"].encode("utf-8")
 OTP_TTL_SECONDS = 600
 SESSION_TTL_SECONDS = 8 * 60 * 60
@@ -38,8 +39,10 @@ dummy_password_hash = password_hasher.hash(secrets.token_urlsafe(32))
 
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 OTP_RE = re.compile(r"^\d{6}$")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 ALLOWED_STATUSES = {"Open", "In Progress", "Waiting on Customer", "Resolved"}
 ALLOWED_TICKET_CATEGORIES = {"Add-on", "Cloud", "Customization", "GST", "Accounting", "Inventory", "Payroll"}
+STAFF_ROLES = {"admin", "engineer"}
 
 
 class HttpError(Exception):
@@ -112,53 +115,126 @@ def get_customer_record(serial_key):
     return customer_registry.get_item(Key={"serialKey": serial_key}, ConsistentRead=True).get("Item")
 
 
-def customer_is_active(customer):
-    if not customer or customer.get("status") != "active":
-        return False
-    expires_on = clean(customer.get("expiresOn"), 10)
-    if not expires_on:
+def is_staff(user):
+    return bool(user) and user.get("role") in STAFF_ROLES
+
+
+def is_admin(user):
+    return bool(user) and user.get("role") == "admin"
+
+
+def is_engineer(user):
+    return bool(user) and user.get("role") == "engineer"
+
+
+def account_is_active(user):
+    return bool(user) and clean(user.get("accountStatus"), 20).lower() != "inactive"
+
+
+def parse_iso_date(value):
+    raw = clean(value, 10)
+    if not raw or not DATE_RE.fullmatch(raw):
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def date_is_active(value):
+    parsed = parse_iso_date(value)
+    if not parsed:
         return True
-    try:
-        return date.fromisoformat(expires_on) >= datetime.now(timezone.utc).date()
-    except ValueError:
+    return parsed >= datetime.now(timezone.utc).date()
+
+
+def date_is_expired(value):
+    parsed = parse_iso_date(value)
+    if not parsed:
         return False
+    return parsed < datetime.now(timezone.utc).date()
 
 
-def customer_service_expired(customer):
-    expires_on = clean((customer or {}).get("expiresOn"), 10)
-    if not expires_on:
-        return False
-    try:
-        return date.fromisoformat(expires_on) < datetime.now(timezone.utc).date()
-    except ValueError:
-        return False
+def expiry_field_for_category(category):
+    if category == "Cloud":
+        return "expiresOnCloud"
+    if category == "Customization":
+        return "expiresOnCustomization"
+    return "expiresOnOther"
 
 
-def assert_ticket_service_active(serial, user=None):
-    if user and user.get("role") == "admin":
+def firm_expiry_for_category(firm, category):
+    field = expiry_field_for_category(category)
+    value = clean((firm or {}).get(field), 10)
+    if value:
+        return value
+    return clean((firm or {}).get("expiresOn"), 10)
+
+
+def firm_public_services(firm):
+    other = clean((firm or {}).get("expiresOnOther"), 10) or clean((firm or {}).get("expiresOn"), 10)
+    cloud = clean((firm or {}).get("expiresOnCloud"), 10)
+    custom = clean((firm or {}).get("expiresOnCustomization"), 10)
+    tss = clean((firm or {}).get("tssExpiresOn"), 10)
+
+    def status_for(value):
+        if not value:
+            return "Active"
+        return "Active" if date_is_active(value) else "Expired"
+
+    return {
+        "serialKey": (firm or {}).get("serialKey", ""),
+        "serialNumber": (firm or {}).get("serialNumber") or (firm or {}).get("serialKey", ""),
+        "firmName": (firm or {}).get("firmName", ""),
+        "status": (firm or {}).get("status") or "active",
+        "serviceCategories": _plain_string_list((firm or {}).get("serviceCategories")),
+        "expiries": {
+            "cloud": {"label": "Cloud Services", "expiresOn": cloud, "status": status_for(cloud)},
+            "customization": {
+                "label": "Customisation Services",
+                "expiresOn": custom,
+                "status": status_for(custom),
+            },
+            "other": {"label": "Remaining Services", "expiresOn": other, "status": status_for(other)},
+        },
+        "tssExpiresOn": tss,
+        "tssStatus": status_for(tss) if tss else "",
+    }
+
+
+def customer_is_active(customer):
+    """Firm can be used for login/signup when status is active (expiry is per service)."""
+    return bool(customer) and customer.get("status") == "active"
+
+
+def assert_ticket_service_active(serial, category, user=None):
+    if is_staff(user):
         return
-    serial_keys = []
     serial_key = normalize_serial(serial)
-    if serial_key:
-        serial_keys.append(serial_key)
     linked_key = clean((user or {}).get("tallySerialKey"), 100)
-    if linked_key:
-        serial_keys.append(linked_key)
-    for key in dict.fromkeys(serial_keys):
-        customer = get_customer_record(key)
-        if not customer:
-            continue
-        if customer_is_active(customer):
-            continue
-        if customer_service_expired(customer):
-            raise HttpError(
-                403,
-                "Ticket can't be created. Your service has expired. Please contact TiSaKa support.",
-            )
+    keys = [key for key in dict.fromkeys([serial_key, linked_key]) if key]
+    firm = None
+    for key in keys:
+        firm = get_customer_record(key)
+        if firm:
+            break
+    if not firm:
+        raise HttpError(403, "Ticket can't be created. This serial number is not registered. Please contact TiSaKa support.")
+    if firm.get("status") != "active":
         raise HttpError(
             403,
             "Ticket can't be created. This firm's service is not active. Please contact TiSaKa support.",
         )
+    categories = _plain_string_list(firm.get("serviceCategories"))
+    if category not in categories:
+        raise HttpError(400, "Choose a service registered for your firm.")
+    expires_on = firm_expiry_for_category(firm, category)
+    if date_is_expired(expires_on):
+        raise HttpError(
+            403,
+            "Ticket can't be created. Your service has expired. Please contact TiSaKa support.",
+        )
+    return firm
 
 
 def client_ip(event):
@@ -241,15 +317,27 @@ def safe_profile(user):
         "email": user["email"],
         "name": user.get("name", ""),
         "role": user.get("role", "customer"),
+        "accountStatus": user.get("accountStatus") or "active",
         "createdAt": user.get("createdAt", ""),
     }
     if user.get("firmName"):
         profile["firmName"] = user["firmName"]
     if user.get("tallySerialKey"):
         profile["tallySerialKey"] = user["tallySerialKey"]
+        profile["serialNumber"] = user.get("serialNumber") or user.get("tallySerialKey")
     if user.get("serviceCategories"):
         profile["serviceCategories"] = user["serviceCategories"]
     return profile
+
+
+def assert_user_can_authenticate(user):
+    if not account_is_active(user):
+        raise HttpError(403, "This account has been deactivated. Please contact TiSaKa support.")
+    if user.get("role") == "customer":
+        serial_key = clean(user.get("tallySerialKey"), 100)
+        firm = get_customer_record(serial_key) if serial_key else None
+        if not customer_is_active(firm):
+            raise HttpError(403, "Your firm account is inactive. Please contact TiSaKa support.")
 
 
 def get_user_record(email):
@@ -302,10 +390,10 @@ def signup_start(event, body):
     if not name:
         raise HttpError(400, "Enter your name.")
     if len(serial_key) < 4:
-        raise HttpError(400, "Enter a valid Tally serial number.")
+        raise HttpError(400, "Enter a valid serial number.")
     customer = get_customer_record(serial_key)
     if not customer_is_active(customer):
-        raise HttpError(400, "This serial number is not registered or has expired. Contact TiSaKa support to onboard your firm.")
+        raise HttpError(400, "This serial number is not registered or inactive. Contact TiSaKa support to onboard your firm.")
     limit_auth(event, email, "SIGNUP")
     password_hash = password_hasher.hash(password)
     # Keep the response generic to avoid exposing registered addresses.
@@ -415,7 +503,7 @@ def signup_verify(event, body):
     challenge = find_valid_challenge(email, "SIGNUP", code)
     customer = get_customer_record(challenge.get("tallySerialKey", ""))
     if not customer_is_active(customer):
-        raise HttpError(400, "This serial number is no longer registered or has expired. Contact TiSaKa support.")
+        raise HttpError(400, "This serial number is no longer registered or inactive. Contact TiSaKa support.")
     if get_user_record(email):
         raise HttpError(409, "An account with this email already exists. Please sign in.")
     role = "admin" if email in ADMIN_EMAILS else "customer"
@@ -427,7 +515,9 @@ def signup_verify(event, body):
         "name": clean(challenge.get("name"), 120) or email.split("@")[0],
         "passwordHash": challenge["passwordHash"],
         "role": role,
+        "accountStatus": "active",
         "tallySerialKey": str(customer["serialKey"]),
+        "serialNumber": clean(customer.get("serialNumber"), 100) or str(customer["serialKey"]),
         "firmName": clean(customer.get("firmName"), 180) or "Customer firm",
         "serviceCategories": _plain_string_list(customer.get("serviceCategories")),
         "authVersion": 1,
@@ -483,6 +573,7 @@ def login(event, body):
         valid = False
     if not user or not valid:
         raise HttpError(401, "Email or password is incorrect.")
+    assert_user_can_authenticate(user)
     token = create_session(user)
     return response(200, {"token": token, "user": safe_profile(user)})
 
@@ -588,6 +679,13 @@ def get_user(event, required=True):
     user = get_user_record(session["email"])
     if not user or int(user.get("authVersion", 1)) != int(session.get("authVersion", 1)):
         raise HttpError(401, "Your session has expired. Please sign in again.")
+    if not account_is_active(user):
+        raise HttpError(403, "This account has been deactivated. Please contact TiSaKa support.")
+    if user.get("role") == "customer":
+        serial_key = clean(user.get("tallySerialKey"), 100)
+        firm = get_customer_record(serial_key) if serial_key else None
+        if firm and firm.get("status") != "active":
+            raise HttpError(403, "Your firm account is inactive. Please contact TiSaKa support.")
     return user
 
 
@@ -725,36 +823,89 @@ def notify_customer_reply(ticket, message, author_name):
     send_email(ticket["email"], f"Update on TiSaKa ticket {ticket['id']}", text, html)
 
 
-def notify_status_change(ticket, old_status, new_status):
+def portal_ticket_link(ticket_id):
+    if PORTAL_URL:
+        return f"{PORTAL_URL}/?ticket={ticket_id}"
+    return "the TiSaKa support portal"
+
+
+def notify_customer_ticket_update(ticket, *, author_name, message="", old_status="", new_status=""):
+    if not ticket.get("notifyCustomer", True) or not ticket.get("email"):
+        return
+    link = portal_ticket_link(ticket.get("id"))
+    lines = [
+        f"Your TiSaKa ticket {ticket['id']} was updated by {author_name}.",
+        "",
+        f"Subject: {ticket.get('subject', '')}",
+    ]
+    if old_status and new_status and old_status != new_status:
+        lines.append(f"Status: {old_status} → {new_status}")
+    elif new_status:
+        lines.append(f"Status: {new_status}")
+    if message:
+        lines.extend(["", "Comment:", message])
+    lines.extend(["", f"Open ticket: {link}"])
+    html_parts = [
+        "<div style='font-family:Arial,sans-serif;color:#173b5a'>",
+        f"<p>Your ticket <strong>{html_escape(ticket['id'])}</strong> was updated by {html_escape(author_name)}.</p>",
+        f"<p><strong>Subject:</strong> {html_escape(ticket.get('subject', ''))}</p>",
+    ]
+    if old_status and new_status and old_status != new_status:
+        html_parts.append(
+            f"<p><strong>Status:</strong> {html_escape(old_status)} → <strong>{html_escape(new_status)}</strong></p>"
+        )
+    if message:
+        html_parts.append(
+            f"<div style='background:#f3f7fa;border-radius:8px;padding:14px;margin:16px 0;line-height:1.6'>{html_escape(message).replace(chr(10), '<br>')}</div>"
+        )
+    html_parts.append(f"<p><a href='{html_escape(link)}'>Open this ticket</a></p></div>")
+    send_email(
+        ticket["email"],
+        f"Update on TiSaKa ticket {ticket['id']}",
+        "\n".join(lines),
+        "".join(html_parts),
+    )
+
+
+def notify_engineer_customer_comment(ticket, *, author_name, message):
+    assignee = normalize_email(ticket.get("assignee"))
+    recipient = assignee if EMAIL_RE.fullmatch(assignee or "") else ADMIN_EMAIL
+    if not recipient:
+        return
+    if recipient == normalize_email(ticket.get("email")):
+        return
+    link = portal_ticket_link(ticket.get("id"))
+    text = (
+        f"A customer commented on ticket {ticket['id']}.\n\n"
+        f"Subject: {ticket.get('subject', '')}\n"
+        f"From: {author_name}\n\n"
+        f"{message}\n\n"
+        f"Open ticket: {link}"
+    )
+    html = (
+        "<div style='font-family:Arial,sans-serif;color:#173b5a'>"
+        f"<p>A customer commented on ticket <strong>{html_escape(ticket['id'])}</strong>.</p>"
+        f"<p><strong>Subject:</strong> {html_escape(ticket.get('subject', ''))}</p>"
+        f"<p><strong>From:</strong> {html_escape(author_name)}</p>"
+        f"<div style='background:#f3f7fa;border-radius:8px;padding:14px;margin:16px 0;line-height:1.6'>{html_escape(message).replace(chr(10), '<br>')}</div>"
+        f"<p><a href='{html_escape(link)}'>Open this ticket</a></p>"
+        "</div>"
+    )
+    send_email(recipient, f"Customer comment on TiSaKa ticket {ticket['id']}", text, html)
+
+
+def notify_status_change(ticket, old_status, new_status, *, author_name="TiSaKa Support"):
     if not new_status or old_status == new_status:
         return
-    intro = f"Ticket {ticket['id']} status changed from {old_status or 'Unknown'} to {new_status}."
-    extra = [f"Previous status: {old_status or 'Unknown'}", f"New status: {new_status}"]
-    if ticket.get("assignee"):
-        extra.append(f"Assignee: {ticket['assignee']}")
     try:
-        notify_admin(ticket, intro, extra_lines=extra, heading="Ticket status updated")
+        notify_customer_ticket_update(
+            ticket,
+            author_name=author_name,
+            old_status=old_status,
+            new_status=new_status,
+        )
     except Exception as error:
-        print(json.dumps({"event": "admin_status_email_failed", "ticketId": ticket.get("id"), "errorType": type(error).__name__}))
-    if ticket.get("notifyCustomer", True) and ticket.get("email"):
-        text = (
-            f"Your TiSaKa ticket {ticket['id']} was updated.\n\n"
-            f"Subject: {ticket['subject']}\n"
-            f"Status: {old_status or 'Unknown'} → {new_status}\n\n"
-            "Sign in to the TiSaKa support portal to view the latest details."
-        )
-        html = (
-            "<div style='font-family:Arial,sans-serif;color:#173b5a'>"
-            f"<p>Your ticket <strong>{html_escape(ticket['id'])}</strong> status was updated.</p>"
-            f"<p><strong>Subject:</strong> {html_escape(ticket['subject'])}</p>"
-            f"<p><strong>Status:</strong> {html_escape(old_status or 'Unknown')} → <strong>{html_escape(new_status)}</strong></p>"
-            "<p>Sign in to the TiSaKa support portal for the full conversation.</p>"
-            "</div>"
-        )
-        try:
-            send_email(ticket["email"], f"TiSaKa ticket {ticket['id']} status: {new_status}", text, html)
-        except Exception as error:
-            print(json.dumps({"event": "customer_status_email_failed", "ticketId": ticket.get("id"), "errorType": type(error).__name__}))
+        print(json.dumps({"event": "customer_status_email_failed", "ticketId": ticket.get("id"), "errorType": type(error).__name__}))
 
 
 def firm_users_for_serial(serial_key):
@@ -855,7 +1006,7 @@ def create_ticket(event, body):
     if clean(body.get("website"), 200):
         raise HttpError(400, "Unable to submit this ticket.")
     user = get_user(event, required=False)
-    if user and user.get("role") == "admin":
+    if is_staff(user):
         raise HttpError(403, "Support team accounts manage the queue and cannot raise tickets.")
     name = clean((user or {}).get("name") or body.get("name"), 120)
     email = normalize_email((user or {}).get("email") or body.get("email"))
@@ -866,14 +1017,11 @@ def create_ticket(event, body):
     description = clean(body.get("description"), 8000)
     if not name or not EMAIL_RE.fullmatch(email) or not phone or not serial or not subject or category not in ALLOWED_TICKET_CATEGORIES or not description:
         raise HttpError(400, "Please complete all required ticket fields with a valid email address.")
-    if user and category not in user.get("serviceCategories", []):
-        raise HttpError(400, "Choose a service registered for your firm.")
-    assert_ticket_service_active(serial, user)
+    registry = assert_ticket_service_active(serial, category, user)
     rate_limit("TICKET_EMAIL", email, 3600, 8)
     rate_limit("TICKET_IP", client_ip(event), 60, 3)
     current = now_iso()
     ticket_id = issue_ticket_id()
-    registry = get_customer_record(normalize_serial(serial))
     firm_name = (user or {}).get("firmName") or (registry or {}).get("firmName", "")
     ticket = {
         "PK": f"TICKET#{ticket_id}",
@@ -962,13 +1110,27 @@ def claim_customer_tickets(email):
 
 
 def list_tickets(user):
-    if user.get("role") == "admin":
+    if is_admin(user):
         result = table.query(
             IndexName="AllTicketsIndex",
             KeyConditionExpression=Key("GSI2PK").eq("ALL_TICKETS"),
             ScanIndexForward=False,
             Limit=250,
         )
+        tickets = result.get("Items", [])
+    elif is_engineer(user):
+        result = table.query(
+            IndexName="AllTicketsIndex",
+            KeyConditionExpression=Key("GSI2PK").eq("ALL_TICKETS"),
+            ScanIndexForward=False,
+            Limit=250,
+        )
+        email = normalize_email(user.get("email"))
+        tickets = [
+            item
+            for item in result.get("Items", [])
+            if not clean(item.get("assignee"), 254) or normalize_email(item.get("assignee")) == email
+        ]
     else:
         claim_customer_tickets(user["email"])
         result = table.query(
@@ -977,7 +1139,8 @@ def list_tickets(user):
             ScanIndexForward=False,
             Limit=250,
         )
-    return response(200, {"tickets": result.get("Items", [])})
+        tickets = result.get("Items", [])
+    return response(200, {"tickets": tickets})
 
 
 def get_ticket(ticket_id):
@@ -987,8 +1150,11 @@ def get_ticket(ticket_id):
 def ticket_access(user, ticket):
     if not ticket:
         return False
-    if user.get("role") == "admin":
+    if is_admin(user):
         return True
+    if is_engineer(user):
+        assignee = normalize_email(ticket.get("assignee"))
+        return (not assignee) or assignee == normalize_email(user.get("email"))
     email = user.get("email", "")
     return ticket.get("ownerEmail") == email or ticket.get("email") == email
 
@@ -1008,14 +1174,15 @@ def add_message(user, ticket_id, body):
     ticket = get_ticket(ticket_id)
     if not ticket_access(user, ticket):
         return response(404, {"message": "Ticket not found."})
-    if str(ticket.get("status", "")).lower() == "resolved":
+    if str(ticket.get("status", "")).lower() == "resolved" and not is_staff(user):
         raise HttpError(400, "This ticket is resolved. Raise a new ticket if you need more help.")
     message = clean(body.get("message"), 8000)
     if not message:
         raise HttpError(400, "A comment is required.")
+    if is_staff(user):
+        raise HttpError(400, "Support team updates must use the Update ticket action.")
     current = now_iso()
     message_id = f"{current}#{secrets.token_hex(4)}"
-    is_support = user.get("role") == "admin"
     author_name = user.get("name", user["email"].split("@")[0])
     item = {
         "PK": f"TICKET#{ticket_id}",
@@ -1024,13 +1191,13 @@ def add_message(user, ticket_id, body):
         "messageId": message_id,
         "authorEmail": user["email"],
         "authorName": author_name,
-        "authorRole": "support" if is_support else "customer",
+        "authorRole": "customer",
         "message": message,
         "createdAt": current,
     }
     table.put_item(Item=item)
     old_status = ticket.get("status", "")
-    next_status = "Waiting on Customer" if is_support else "In Progress"
+    next_status = "In Progress"
     sort_key = f"{current}#{ticket_id}"
     update_expr = "SET updatedAt = :now, GSI2SK = :sort, #status = :status"
     values = {":now": current, ":sort": sort_key, ":status": next_status}
@@ -1050,36 +1217,87 @@ def add_message(user, ticket_id, body):
     ticket["status"] = next_status
     ticket["updatedAt"] = current
     try:
-        if is_support:
-            notify_customer_reply(ticket, message, author_name or "TiSaKa Support")
-        else:
-            notify_admin(
-                ticket,
-                "A customer commented on ticket",
-                extra_lines=[f"Comment from {author_name}:", message],
-                heading="Customer comment",
-            )
+        notify_engineer_customer_comment(ticket, author_name=author_name, message=message)
     except Exception as error:
         print(json.dumps({"event": "ticket_reply_email_failed", "ticketId": ticket_id, "errorType": type(error).__name__}))
-    notify_status_change(ticket, old_status, next_status)
     return response(201, {"messageId": message_id, "createdAt": current, "status": next_status})
 
 
+def assign_ticket_to_me(user, ticket_id):
+    if not is_engineer(user) and not is_admin(user):
+        raise HttpError(403, "Support access is required.")
+    ticket = get_ticket(ticket_id)
+    if not ticket:
+        return response(404, {"message": "Ticket not found."})
+    current = now_iso()
+    sort_key = f"{current}#{ticket_id}"
+    email = normalize_email(user["email"])
+    next_status = "In Progress" if ticket.get("status") in {"Open", "", None} else ticket.get("status")
+    try:
+        table.update_item(
+            Key={"PK": f"TICKET#{ticket_id}", "SK": "META"},
+            UpdateExpression="SET assignee = :assignee, updatedAt = :now, GSI2SK = :sort, #status = :status",
+            ConditionExpression="attribute_not_exists(assignee) OR assignee = :empty OR assignee = :assignee",
+            ExpressionAttributeNames={"#status": "status"},
+            ExpressionAttributeValues={
+                ":assignee": email,
+                ":empty": "",
+                ":now": current,
+                ":sort": sort_key,
+                ":status": next_status,
+            },
+        )
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            raise HttpError(409, "This ticket is already assigned to another engineer.")
+        raise
+    ticket["assignee"] = email
+    ticket["status"] = next_status
+    ticket["updatedAt"] = current
+    return response(200, {"ticketId": ticket_id, "assignee": email, "status": next_status, "updatedAt": current})
+
+
 def update_ticket(user, ticket_id, body):
-    if user.get("role") != "admin":
+    if not is_staff(user):
         raise HttpError(403, "Support team access is required.")
     ticket = get_ticket(ticket_id)
     if not ticket:
         return response(404, {"message": "Ticket not found."})
+    if is_engineer(user):
+        assignee = normalize_email(ticket.get("assignee"))
+        if assignee and assignee != normalize_email(user.get("email")):
+            raise HttpError(403, "You can only update tickets assigned to you.")
+        if "assignee" in body and normalize_email(body.get("assignee")) not in {"", normalize_email(user.get("email"))}:
+            raise HttpError(403, "Support engineers can only assign tickets to themselves.")
     status = clean(body.get("status"), 40)
-    assignee = clean(body.get("assignee"), 254).lower()
+    message = clean(body.get("message"), 8000)
+    assignee = normalize_email(body.get("assignee")) if "assignee" in body else None
     if status and status not in ALLOWED_STATUSES:
         raise HttpError(400, "Choose a valid ticket status.")
-    if not status and "assignee" not in body:
-        raise HttpError(400, "Choose a status or assignee update.")
+    if not status and "assignee" not in body and not message:
+        raise HttpError(400, "Add a comment, status, or assignee update.")
     old_status = ticket.get("status", "")
     current = now_iso()
     sort_key = f"{current}#{ticket_id}"
+    author_name = user.get("name", user["email"].split("@")[0])
+    message_id = ""
+    if message:
+        message_id = f"{current}#{secrets.token_hex(4)}"
+        table.put_item(
+            Item={
+                "PK": f"TICKET#{ticket_id}",
+                "SK": f"MESSAGE#{message_id}",
+                "ticketId": ticket_id,
+                "messageId": message_id,
+                "authorEmail": user["email"],
+                "authorName": author_name,
+                "authorRole": "support",
+                "message": message,
+                "createdAt": current,
+            }
+        )
+        if not status:
+            status = "Waiting on Customer"
     updates = ["updatedAt = :now", "GSI2SK = :sort"]
     values = {":now": current, ":sort": sort_key}
     names = {}
@@ -1091,7 +1309,7 @@ def update_ticket(user, ticket_id, body):
         values[":status"] = status
     if "assignee" in body:
         updates.append("assignee = :assignee")
-        values[":assignee"] = assignee
+        values[":assignee"] = assignee or ""
     update_args = {
         "Key": {"PK": f"TICKET#{ticket_id}", "SK": "META"},
         "UpdateExpression": "SET " + ", ".join(updates),
@@ -1099,17 +1317,179 @@ def update_ticket(user, ticket_id, body):
     }
     if names:
         update_args["ExpressionAttributeNames"] = names
-    table.update_item(
-        **update_args,
-    )
+    table.update_item(**update_args)
     new_status = status or ticket["status"]
     new_assignee = assignee if "assignee" in body else ticket.get("assignee", "")
     ticket["status"] = new_status
     ticket["assignee"] = new_assignee
     ticket["updatedAt"] = current
-    if status:
-        notify_status_change(ticket, old_status, new_status)
-    return response(200, {"ticketId": ticket_id, "status": new_status, "assignee": new_assignee, "updatedAt": current})
+    try:
+        if message or (status and status != old_status):
+            notify_customer_ticket_update(
+                ticket,
+                author_name=author_name or "TiSaKa Support",
+                message=message,
+                old_status=old_status,
+                new_status=new_status,
+            )
+    except Exception as error:
+        print(json.dumps({"event": "ticket_update_email_failed", "ticketId": ticket_id, "errorType": type(error).__name__}))
+    return response(
+        200,
+        {
+            "ticketId": ticket_id,
+            "status": new_status,
+            "assignee": new_assignee,
+            "updatedAt": current,
+            "messageId": message_id or None,
+        },
+    )
+
+
+def lookup_firm_services(serial):
+    serial_key = normalize_serial(serial)
+    if len(serial_key) < 4:
+        raise HttpError(400, "Enter a valid serial number.")
+    firm = get_customer_record(serial_key)
+    if not firm:
+        raise HttpError(404, "No firm is registered for this serial number.")
+    if firm.get("status") != "active":
+        raise HttpError(403, "This firm's service is not active. Please contact TiSaKa support.")
+    public = firm_public_services(firm)
+    return response(200, {"firm": {"serialNumber": public["serialNumber"], "firmName": public["firmName"], "serviceCategories": public["serviceCategories"]}})
+
+
+def my_firm_services(user):
+    if is_staff(user):
+        raise HttpError(403, "Firm service details are available for customer accounts.")
+    serial_key = clean(user.get("tallySerialKey"), 100)
+    firm = get_customer_record(serial_key) if serial_key else None
+    if not firm:
+        raise HttpError(404, "No firm is linked to your account.")
+    return response(200, {"firm": firm_public_services(firm)})
+
+
+def list_engineers(user):
+    if not is_admin(user):
+        raise HttpError(403, "Admin access is required.")
+    engineers = []
+    scan_kwargs = {
+        "FilterExpression": "SK = :profile AND #role = :engineer",
+        "ExpressionAttributeNames": {"#role": "role", "#name": "name"},
+        "ExpressionAttributeValues": {":profile": "PROFILE", ":engineer": "engineer"},
+        "ProjectionExpression": "email, #name, accountStatus, createdAt, updatedAt",
+    }
+    while True:
+        page = table.scan(**scan_kwargs)
+        for item in page.get("Items", []):
+            engineers.append(
+                {
+                    "email": item.get("email", ""),
+                    "name": item.get("name", ""),
+                    "accountStatus": item.get("accountStatus") or "active",
+                    "createdAt": item.get("createdAt", ""),
+                    "updatedAt": item.get("updatedAt", ""),
+                }
+            )
+        last_key = page.get("LastEvaluatedKey")
+        if not last_key:
+            break
+        scan_kwargs["ExclusiveStartKey"] = last_key
+    engineers.sort(key=lambda item: item.get("name", "").casefold())
+    return response(200, {"engineers": engineers})
+
+
+def create_engineer(user, body):
+    if not is_admin(user):
+        raise HttpError(403, "Admin access is required.")
+    email = normalize_email(body.get("email"))
+    name = clean(body.get("name"), 120)
+    password = body.get("password")
+    validate_email(email)
+    validate_password(password)
+    if not name:
+        raise HttpError(400, "Enter the support engineer name.")
+    if email in ADMIN_EMAILS:
+        raise HttpError(400, "That email is reserved for admin access.")
+    if get_user_record(email):
+        raise HttpError(409, "An account with this email already exists.")
+    current = now_iso()
+    engineer = {
+        "PK": f"USER#{email}",
+        "SK": "PROFILE",
+        "email": email,
+        "name": name,
+        "passwordHash": password_hasher.hash(password),
+        "role": "engineer",
+        "accountStatus": "active",
+        "authVersion": 1,
+        "createdAt": current,
+        "updatedAt": current,
+        "createdBy": user.get("email", ""),
+    }
+    try:
+        table.put_item(Item=engineer, ConditionExpression="attribute_not_exists(PK)")
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            raise HttpError(409, "An account with this email already exists.")
+        raise
+    return response(201, {"engineer": safe_profile(engineer)})
+
+
+def update_engineer(user, email, body):
+    if not is_admin(user):
+        raise HttpError(403, "Admin access is required.")
+    email = normalize_email(email)
+    engineer = get_user_record(email)
+    if not engineer or engineer.get("role") != "engineer":
+        raise HttpError(404, "Support engineer not found.")
+    updates = ["updatedAt = :now"]
+    values = {":now": now_iso()}
+    if "name" in body:
+        name = clean(body.get("name"), 120)
+        if not name:
+            raise HttpError(400, "Enter the support engineer name.")
+        updates.append("#name = :name")
+        values[":name"] = name
+    if "accountStatus" in body or "status" in body:
+        status = clean(body.get("accountStatus") or body.get("status"), 20).lower()
+        if status not in {"active", "inactive"}:
+            raise HttpError(400, "Status must be active or inactive.")
+        updates.append("accountStatus = :status")
+        values[":status"] = status
+    if "password" in body and body.get("password"):
+        validate_password(body.get("password"))
+        updates.append("passwordHash = :hash")
+        updates.append("authVersion = :version")
+        values[":hash"] = password_hasher.hash(body.get("password"))
+        values[":version"] = int(engineer.get("authVersion", 1)) + 1
+    if len(updates) == 1:
+        raise HttpError(400, "No engineer updates were provided.")
+    names = {"#name": "name"} if "#name = :name" in updates else None
+    args = {
+        "Key": user_key(email),
+        "UpdateExpression": "SET " + ", ".join(updates),
+        "ExpressionAttributeValues": values,
+        "ReturnValues": "ALL_NEW",
+    }
+    if names:
+        args["ExpressionAttributeNames"] = names
+    result = table.update_item(**args)
+    return response(200, {"engineer": safe_profile(result["Attributes"])})
+
+
+def reassign_ticket(user, ticket_id, body):
+    if not is_admin(user):
+        raise HttpError(403, "Admin access is required.")
+    ticket = get_ticket(ticket_id)
+    if not ticket:
+        return response(404, {"message": "Ticket not found."})
+    assignee = normalize_email(body.get("assignee"))
+    if assignee:
+        engineer = get_user_record(assignee)
+        if not engineer or engineer.get("role") not in STAFF_ROLES or not account_is_active(engineer):
+            raise HttpError(400, "Choose an active support engineer account.")
+    return update_ticket(user, ticket_id, {"assignee": assignee})
 
 
 def handler(event, context):
@@ -1143,6 +1523,18 @@ def handler(event, context):
         if method == "POST" and path == "/auth/logout":
             logout(event)
             return response(204)
+        if method == "GET" and path == "/registry/services":
+            query = event.get("queryStringParameters") or {}
+            return lookup_firm_services(query.get("serial") or "")
+        if method == "GET" and path == "/me/firm":
+            return my_firm_services(get_user(event))
+        if method == "GET" and path == "/engineers":
+            return list_engineers(get_user(event))
+        if method == "POST" and path == "/engineers":
+            return create_engineer(get_user(event), body)
+        engineer_match = re.fullmatch(r"/engineers/([^/]+)", path)
+        if engineer_match and method == "PATCH":
+            return update_engineer(get_user(event), engineer_match.group(1), body)
         if method == "POST" and path == "/tickets":
             return create_ticket(event, body)
         if method == "GET" and path == "/tickets":
@@ -1156,6 +1548,12 @@ def handler(event, context):
             return response(200, {"ticket": ticket})
         if ticket_match and method == "PATCH":
             return update_ticket(get_user(event), ticket_match.group(1), body)
+        assign_match = re.fullmatch(r"/tickets/([A-Za-z0-9-]+)/assign-me", path)
+        if assign_match and method == "POST":
+            return assign_ticket_to_me(get_user(event), assign_match.group(1))
+        reassign_match = re.fullmatch(r"/tickets/([A-Za-z0-9-]+)/reassign", path)
+        if reassign_match and method == "POST":
+            return reassign_ticket(get_user(event), reassign_match.group(1), body)
         message_match = re.fullmatch(r"/tickets/([A-Za-z0-9-]+)/messages", path)
         if message_match and method == "GET":
             return list_messages(get_user(event), message_match.group(1))
