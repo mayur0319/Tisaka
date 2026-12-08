@@ -120,3 +120,7 @@
 }
 
 .alert-mark{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;background:#eef4fa;color:#2f6286;font-size:20px;font-weight:700;margin-bottom:16px}.alert-meta{font-size:12px;color:#718698;margin:8px 0 0;line-height:1.45}
+
+.password-wrap{position:relative;display:block}.password-wrap input{padding-right:58px}.password-toggle{position:absolute;right:8px;top:50%;transform:translateY(-50%);border:0;background:transparent;color:#5f7b90;font-size:10px;font-weight:700;padding:4px 6px;cursor:pointer}.password-toggle:hover{color:var(--navy)}
+
+.login-success{background:#edf6f0;border:1px solid #c7e2d1;border-radius:6px;padding:10px 12px;margin:0 0 12px;color:#2f6b4f;font-size:11px;line-height:1.5;font-weight:600}

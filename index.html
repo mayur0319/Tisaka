@@ -148,7 +148,7 @@
             <form id="engineer-form" class="firm-form">
               <label class="field"><span>Name <em>*</em></span><input name="name" required maxlength="120" placeholder="Engineer name" /></label>
               <label class="field"><span>Email <em>*</em></span><input name="email" type="email" required maxlength="254" placeholder="engineer@company.com" /></label>
-              <label class="field"><span>Temporary password <em>*</em></span><input name="password" type="password" required minlength="12" placeholder="At least 12 characters" /></label>
+              <label class="field"><span>Temporary password <em>*</em></span><span class="password-wrap"><input name="password" id="engineer-password" type="password" required minlength="12" placeholder="At least 12 characters" /><button type="button" class="password-toggle" data-toggle-password="engineer-password" aria-label="Show password">Show</button></span></label>
               <div class="firm-form-actions"><button class="button button-primary" type="submit" id="save-engineer">Add engineer <span>→</span></button><span id="engineer-form-message" role="status"></span></div>
             </form>
             <div class="panel-heading firm-list-heading"><div><div class="section-kicker">ENGINEER ACCOUNTS</div><h2>Engineers <span class="heading-count" id="engineer-count">00</span></h2></div></div>
@@ -194,10 +194,11 @@
         <label class="field login-name-field hidden" id="signup-name-field"><span>Your name</span><input type="text" id="signup-name" placeholder="Full name" /></label>
         <label class="field login-name-field hidden" id="signup-serial-field"><span>Firm serial number</span><input type="text" id="signup-serial" placeholder="Enter your firm's registered serial number" /></label>
         <label class="field login-email-field"><span>Email address</span><input type="email" id="login-email" required placeholder="you@company.com" /></label>
-        <label class="field" id="password-field"><span>Password</span><input type="password" id="login-password" minlength="12" autocomplete="current-password" required /></label>
-        <label class="field hidden" id="new-password-field"><span>New password</span><input type="password" id="new-password" minlength="12" autocomplete="new-password" /></label>
+        <label class="field" id="password-field"><span>Password</span><span class="password-wrap"><input type="password" id="login-password" minlength="12" autocomplete="current-password" required /><button type="button" class="password-toggle" data-toggle-password="login-password" aria-label="Show password">Show</button></span></label>
+        <label class="field hidden" id="new-password-field"><span>New password</span><span class="password-wrap"><input type="password" id="new-password" minlength="12" autocomplete="new-password" /><button type="button" class="password-toggle" data-toggle-password="new-password" aria-label="Show password">Show</button></span></label>
         <label class="field hidden" id="code-field"><span>6-digit email code</span><input type="text" id="login-code" inputmode="numeric" maxlength="6" placeholder="000000" /></label>
         <div class="preview-code hidden" id="preview-code">Preview code: <strong>246810</strong></div>
+        <div class="login-success hidden" id="login-success" role="status" aria-live="polite"></div>
         <div class="login-error hidden" id="login-error" role="alert" aria-live="assertive"></div>
         <button class="button button-primary login-submit" id="login-submit" type="submit">Email me a code <span>→</span></button>
         <small class="login-foot" id="login-foot">New to TiSaKa? <button type="button" id="signup-toggle">Create an account</button></small>

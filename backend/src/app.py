@@ -605,34 +605,37 @@ def reset_verify(event, body):
     if not user:
         raise HttpError(400, "That code is invalid or expired.")
     password_hash = password_hasher.hash(password)
+    next_version = int(user.get("authVersion", 1)) + 1
     try:
-        table.meta.client.transact_write_items(
-            TransactItems=[
-                {
-                    "Update": {
-                        "TableName": TABLE_NAME,
-                        "Key": _ddb_item(user_key(email)),
-                        "UpdateExpression": "SET passwordHash = :hash, updatedAt = :now ADD authVersion :one",
-                        "ConditionExpression": "attribute_exists(PK)",
-                        "ExpressionAttributeValues": _ddb_item({":hash": password_hash, ":now": now_iso(), ":one": 1}),
-                    }
-                },
-                {
-                    "Delete": {
-                        "TableName": TABLE_NAME,
-                        "Key": _ddb_item({"PK": f"AUTH#{email}", "SK": "OTP#RESET"}),
-                        "ConditionExpression": "codeDigest = :digest AND expiresAt > :now AND attempts < :max",
-                        "ExpressionAttributeValues": _ddb_item(
-                            {":digest": challenge["codeDigest"], ":now": now_epoch(), ":max": OTP_MAX_ATTEMPTS}
-                        ),
-                    }
-                },
-            ]
+        table.update_item(
+            Key=user_key(email),
+            UpdateExpression="SET passwordHash = :hash, updatedAt = :now, authVersion = :version",
+            ConditionExpression="attribute_exists(PK)",
+            ExpressionAttributeValues={
+                ":hash": password_hash,
+                ":now": now_iso(),
+                ":version": next_version,
+            },
+        )
+        table.delete_item(
+            Key={"PK": f"AUTH#{email}", "SK": "OTP#RESET"},
+            ConditionExpression="codeDigest = :digest AND expiresAt > :now AND attempts < :max",
+            ExpressionAttributeValues={
+                ":digest": challenge["codeDigest"],
+                ":now": now_epoch(),
+                ":max": OTP_MAX_ATTEMPTS,
+            },
         )
     except ClientError as error:
-        if error.response.get("Error", {}).get("Code") == "TransactionCanceledException":
+        code_name = error.response.get("Error", {}).get("Code", "")
+        if code_name in {"ConditionalCheckFailedException", "TransactionCanceledException"}:
             raise HttpError(400, "That code is invalid or expired.")
-        raise
+        print(json.dumps({
+            "event": "password_reset_failed",
+            "errorCode": code_name,
+            "errorMessage": error.response.get("Error", {}).get("Message", "")[:300],
+        }))
+        raise HttpError(500, "Unable to reset password right now. Please try again.")
     return response(200, {"message": "Password reset. Please sign in with your new password."})
 
 

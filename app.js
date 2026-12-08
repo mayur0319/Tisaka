@@ -36,6 +36,34 @@ function setLoginError(message = "") {
   const error = $("#login-error");
   error.textContent = message;
   error.classList.toggle("hidden", !message);
+  if (message) setLoginSuccess("");
+}
+
+function setLoginSuccess(message = "") {
+  const success = $("#login-success");
+  if (!success) return;
+  success.textContent = message;
+  success.classList.toggle("hidden", !message);
+  if (message) {
+    const error = $("#login-error");
+    error.textContent = "";
+    error.classList.add("hidden");
+  }
+}
+
+function wirePasswordToggles(root = document) {
+  $$("[data-toggle-password]", root).forEach((button) => {
+    if (button.dataset.bound === "1") return;
+    button.dataset.bound = "1";
+    button.addEventListener("click", () => {
+      const input = $("#" + button.dataset.togglePassword);
+      if (!input) return;
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      button.textContent = show ? "Hide" : "Show";
+      button.setAttribute("aria-label", show ? "Hide password" : "Show password");
+    });
+  });
 }
 
 function setSidebarOpen(open) {
@@ -655,8 +683,16 @@ async function submitAuth() {
       $("#login-dialog").close(); toast("Profile verified. (Preview only)"); return;
     }
     if (realMode) await apiRequest("/auth/reset/verify", { method: "POST", body: JSON.stringify({ email: sentCodeEmail, code, newPassword: $("#new-password").value }) });
-    loginStep = "form"; loginMode = "signin"; setLoginMode("signin");
-    toast(realMode ? "Password reset. Sign in with your new password." : "Password reset. (Preview only)");
+    const resetEmail = sentCodeEmail;
+    loginStep = "form";
+    loginMode = "signin";
+    setLoginMode("signin");
+    $("#login-email").value = resetEmail;
+    $("#login-password").value = "";
+    $("#login-password").focus();
+    setLoginSuccess(realMode
+      ? "Password reset successfully. Sign in with your new password."
+      : "Password reset successfully. (Preview only)");
     return;
   }
   if (loginMode === "signup") {
@@ -796,6 +832,7 @@ async function openTicket(id) {
 
 function openLogin() {
   setLoginError();
+  setLoginSuccess("");
   loginStep = "form";
   loginMode = "signin";
   $("#login-form").reset();
@@ -820,6 +857,7 @@ function openLogin() {
 
 function setLoginMode(mode) {
   setLoginError();
+  setLoginSuccess("");
   loginMode = mode;
   loginStep = "form";
   $("#signup-name-field").classList.toggle("hidden", mode !== "signup");
@@ -977,6 +1015,7 @@ $("#ticket-form").addEventListener("submit", async (event) => {
   showTicketSuccess(id);
 });
 
+wirePasswordToggles();
 $("#login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const submit = $("#login-submit");
