@@ -100,7 +100,7 @@
               <div class="service-serial"><span>Firm</span><strong id="customer-firm-name">—</strong></div>
             </div>
             <div class="expiry-grid" id="expiry-grid"></div>
-            <div class="service-tss" id="tss-expiry-row"><span>TSS expiry</span><strong id="tss-expiry-value">—</strong><span class="status-pill" id="tss-expiry-status"></span></div>
+            <div class="service-tss" id="tss-expiry-row"><span>License expiry</span><strong id="tss-expiry-value">—</strong><span class="status-pill" id="tss-expiry-status"></span></div>
           </section>
 
           <section class="ticket-panel hidden" id="ticket-panel">
@@ -129,13 +129,13 @@
               <input type="hidden" name="editSerialKey" id="firm-edit-key" value="" />
               <label class="field"><span>Firm name <em>*</em></span><input name="firmName" required maxlength="180" placeholder="Customer firm name" /></label>
               <label class="field"><span>Serial number <em>*</em></span><input name="serialNumber" id="firm-serial-input" required maxlength="100" placeholder="Enter the firm's serial number" /></label>
-              <label class="field"><span>Cloud services expiry</span><input name="expiresOnCloud" type="date" /></label>
-              <label class="field"><span>Customisation services expiry</span><input name="expiresOnCustomization" type="date" /></label>
-              <label class="field"><span>Other services expiry <em>*</em></span><input name="expiresOnOther" type="date" required /></label>
-              <label class="field"><span>TSS expiry</span><input name="tssExpiresOn" type="date" /></label>
               <fieldset class="service-field"><legend>Services used <em>*</em></legend><div class="service-options">
-                <label><input type="checkbox" name="serviceCategories" value="Add-on"> Add-on</label><label><input type="checkbox" name="serviceCategories" value="Cloud"> Cloud</label><label><input type="checkbox" name="serviceCategories" value="Customization"> Customization</label><label><input type="checkbox" name="serviceCategories" value="GST"> GST</label><label><input type="checkbox" name="serviceCategories" value="Accounting"> Accounting</label><label><input type="checkbox" name="serviceCategories" value="Inventory"> Inventory</label><label><input type="checkbox" name="serviceCategories" value="Payroll"> Payroll</label>
+                <label><input type="checkbox" name="serviceCategories" value="Add-on"> Add-on</label><label><input type="checkbox" name="serviceCategories" value="Cloud"> Cloud</label><label><input type="checkbox" name="serviceCategories" value="Customization"> Customization</label><label><input type="checkbox" name="serviceCategories" value="ASC"> ASC</label>
               </div></fieldset>
+              <label class="field firm-expiry-field hidden" data-expiry-for="Cloud"><span>Cloud services expiry <em>*</em></span><input name="expiresOnCloud" type="date" /></label>
+              <label class="field firm-expiry-field hidden" data-expiry-for="Customization"><span>Customisation services expiry <em>*</em></span><input name="expiresOnCustomization" type="date" /></label>
+              <label class="field firm-expiry-field hidden" data-expiry-for="ASC"><span>ASC expiry <em>*</em></span><input name="expiresOnOther" type="date" /></label>
+              <label class="field"><span>License expiry</span><input name="tssExpiresOn" type="date" /></label>
               <div class="firm-form-actions"><button class="button button-primary" type="submit" id="save-firm">Add firm <span>→</span></button><button class="button button-secondary hidden" type="button" id="cancel-firm-edit">Cancel edit</button><span id="firm-form-message" role="status"></span></div>
             </form>
             <div class="panel-heading firm-list-heading"><div><div class="section-kicker">REGISTERED CUSTOMERS</div><h2>Firms <span class="heading-count" id="firm-count">00</span></h2></div></div>
@@ -176,8 +176,8 @@
           <label class="field"><span>Your name <em>*</em></span><input required name="name" id="ticket-name" placeholder="Full name" /></label>
           <label class="field"><span>Phone number <em>*</em></span><input required name="phone" type="tel" placeholder="+91 00000 00000" /></label>
           <label class="field"><span>Email address <em>*</em></span><input required name="email" type="email" id="ticket-email" placeholder="you@company.com" /></label>
-          <label class="field field-wide"><span>Subject <em>*</em></span><input required name="subject" placeholder="A short summary of the issue" /></label>
-          <label class="field field-wide"><span>Tell us a little more <em>*</em></span><textarea required name="description" rows="4" placeholder="What happened? What were you trying to do? Any details help us get to a solution faster."></textarea></label>
+          <label class="field field-wide"><span>Subject</span><input name="subject" maxlength="180" placeholder="A short summary of the issue (optional)" /></label>
+          <label class="field field-wide"><span>Describe issue <em>*</em></span><textarea required name="description" rows="4" placeholder="What happened? What were you trying to do? Any details help us get to a solution faster."></textarea></label>
           <label class="field"><span>When should we call you?</span><select name="callback"><option>Any time during business hours</option><option>Morning (9 am – 12 pm)</option><option>Afternoon (12 pm – 3 pm)</option><option>Evening (3 pm – 6 pm)</option><option>Please reply by email</option></select></label>
           <div class="field field-checkbox"><label class="check-label"><input type="checkbox" name="notify" checked /><span class="custom-check"></span><span>Email me when my ticket is updated</span></label></div>
         </div>

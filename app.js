@@ -14,6 +14,8 @@ let sentCodeName = "";
 let currentUser = null;
 const ticketSearch = { ticketId: "", firm: "", serial: "", category: "", dateFrom: "", dateTo: "", assignee: "", assignment: "" };
 const allCategories = ["Add-on", "Cloud", "Customization", "GST", "Accounting", "Inventory", "Payroll"];
+const ASC_TICKET_CATEGORIES = ["GST", "Accounting", "Inventory", "Payroll"];
+const LEGACY_ASC_CATEGORIES = new Set(ASC_TICKET_CATEGORIES);
 let firmCache = [];
 let engineerCache = [];
 let serialLookupTimer = null;
@@ -82,14 +84,44 @@ function isStaffUser(user = currentUser) {
   return Boolean(user?.isAdmin || user?.isEngineer);
 }
 
+function expandTicketCategories(categories) {
+  const selected = Array.isArray(categories) ? categories : [];
+  const expanded = [];
+  const seen = new Set();
+  const hasAsc = selected.includes("ASC") || selected.some((item) => LEGACY_ASC_CATEGORIES.has(item));
+  selected.forEach((item) => {
+    if (item === "ASC" || LEGACY_ASC_CATEGORIES.has(item)) return;
+    if (allCategories.includes(item) && !seen.has(item)) {
+      expanded.push(item);
+      seen.add(item);
+    }
+  });
+  if (hasAsc) {
+    ASC_TICKET_CATEGORIES.forEach((item) => {
+      if (!seen.has(item)) {
+        expanded.push(item);
+        seen.add(item);
+      }
+    });
+  }
+  return expanded;
+}
+
 function fillTicketCategories(categories, preferred = "") {
   const select = $("#ticket-category");
-  const allowed = Array.isArray(categories) ? categories.filter((item) => allCategories.includes(item)) : [];
+  const allowed = expandTicketCategories(categories).filter((item) => allCategories.includes(item));
   const selected = preferred || select.value;
   select.innerHTML = '<option value="" disabled selected>Select a service</option>' + allowed.map((item) => `<option>${escapeHtml(item)}</option>`).join("");
   if (allowed.includes(selected)) select.value = selected;
   else select.value = "";
   select.disabled = allowed.length === 0;
+}
+
+function displayTicketSubject(ticket) {
+  const subject = String(ticket?.subject || "").trim();
+  if (subject) return subject;
+  const description = String(ticket?.description || "").trim().replace(/\s+/g, " ");
+  return description ? description.slice(0, 180) : "Support request";
 }
 
 function setTicketCategories() {
@@ -142,9 +174,44 @@ function firmExpirySummary(firm) {
   return [
     `Cloud: ${formatExpiry(firm.expiresOnCloud)}`,
     `Customisation: ${formatExpiry(firm.expiresOnCustomization)}`,
-    `Other: ${formatExpiry(firm.expiresOnOther || firm.expiresOn)}`,
-    firm.tssExpiresOn ? `TSS: ${formatExpiry(firm.tssExpiresOn)}` : "",
+    `ASC: ${formatExpiry(firm.expiresOnOther || firm.expiresOn)}`,
+    firm.tssExpiresOn ? `License: ${formatExpiry(firm.tssExpiresOn)}` : "",
   ].filter(Boolean).join("<br>");
+}
+
+function selectedFirmCategories() {
+  return $$('#firm-form [name="serviceCategories"]:checked').map((input) => input.value);
+}
+
+function firmExpiryRequirements(categories = selectedFirmCategories()) {
+  const selected = new Set(categories);
+  return {
+    cloud: selected.has("Cloud"),
+    customization: selected.has("Customization"),
+    asc: selected.has("ASC") || [...selected].some((value) => LEGACY_ASC_CATEGORIES.has(value)),
+  };
+}
+
+function setFirmExpiryField(selector, enabled) {
+  const field = $(selector);
+  if (!field) return;
+  field.classList.toggle("hidden", !enabled);
+  const input = field.querySelector("input");
+  if (!input) return;
+  input.required = enabled;
+  input.disabled = !enabled;
+  if (!enabled) input.value = "";
+}
+
+function syncFirmExpiryFields() {
+  const needed = firmExpiryRequirements();
+  setFirmExpiryField('.firm-expiry-field[data-expiry-for="Cloud"]', needed.cloud);
+  setFirmExpiryField('.firm-expiry-field[data-expiry-for="Customization"]', needed.customization);
+  setFirmExpiryField('.firm-expiry-field[data-expiry-for="ASC"]', needed.asc);
+}
+
+function firmHasAsc(categories = []) {
+  return categories.includes("ASC") || categories.some((value) => LEGACY_ASC_CATEGORIES.has(value));
 }
 
 function resetFirmForm() {
@@ -154,6 +221,7 @@ function resetFirmForm() {
   $("#save-firm").innerHTML = 'Add firm <span>→</span>';
   $("#cancel-firm-edit").classList.add("hidden");
   $("#firm-form-message").textContent = "";
+  syncFirmExpiryFields();
 }
 
 function populateFirmForm(firm) {
@@ -161,13 +229,19 @@ function populateFirmForm(firm) {
   $('#firm-form [name="firmName"]').value = firm.firmName || "";
   $("#firm-serial-input").value = firm.serialNumber || firm.serialKey || "";
   $("#firm-serial-input").disabled = true;
-  $('#firm-form [name="expiresOnCloud"]').value = firm.expiresOnCloud || "";
-  $('#firm-form [name="expiresOnCustomization"]').value = firm.expiresOnCustomization || "";
-  $('#firm-form [name="expiresOnOther"]').value = firm.expiresOnOther || firm.expiresOn || "";
-  $('#firm-form [name="tssExpiresOn"]').value = firm.tssExpiresOn || "";
+  const categories = firm.serviceCategories || [];
   $$('#firm-form [name="serviceCategories"]').forEach((input) => {
-    input.checked = (firm.serviceCategories || []).includes(input.value);
+    if (input.value === "ASC") input.checked = firmHasAsc(categories);
+    else input.checked = categories.includes(input.value);
   });
+  syncFirmExpiryFields();
+  const cloudInput = $('#firm-form [name="expiresOnCloud"]');
+  const customInput = $('#firm-form [name="expiresOnCustomization"]');
+  const otherInput = $('#firm-form [name="expiresOnOther"]');
+  if (cloudInput && !cloudInput.disabled) cloudInput.value = firm.expiresOnCloud || "";
+  if (customInput && !customInput.disabled) customInput.value = firm.expiresOnCustomization || "";
+  if (otherInput && !otherInput.disabled) otherInput.value = firm.expiresOnOther || firm.expiresOn || "";
+  $('#firm-form [name="tssExpiresOn"]').value = firm.tssExpiresOn || "";
   $("#save-firm").innerHTML = 'Save firm updates <span>→</span>';
   $("#cancel-firm-edit").classList.remove("hidden");
   $("#firm-form-message").textContent = `Editing ${firm.firmName}`;
@@ -286,7 +360,7 @@ async function loadCustomerFirm() {
       expiries: {
         cloud: { label: "Cloud Services", expiresOn: "", status: "Active" },
         customization: { label: "Customisation Services", expiresOn: "", status: "Active" },
-        other: { label: "Remaining Services", expiresOn: "", status: "Active" },
+        other: { label: "ASC", expiresOn: "", status: "Active" },
       },
     });
   }
@@ -501,7 +575,7 @@ function renderTickets() {
     const assignee = assigneeLabel ? `<span class="ticket-category">Assigned: ${escapeHtml(assigneeLabel)}</span>` : "";
     return `<tr data-ticket="${ticket.id}">
     <td class="ticket-id">${escapeHtml(ticket.id)}</td>
-    <td class="ticket-subject">${escapeHtml(ticket.subject)}${ticket.category ? `<span class="ticket-category">${escapeHtml(ticket.category)}</span>` : ""}${assignee}</td>
+    <td class="ticket-subject">${escapeHtml(displayTicketSubject(ticket))}${ticket.category ? `<span class="ticket-category">${escapeHtml(ticket.category)}</span>` : ""}${assignee}</td>
     <td>${meta}</td>
     <td>${escapeHtml(displayUpdate(ticket))}</td>
     <td><span class="status-pill ${statusClass(ticket.status)}">${escapeHtml(displayStatus(ticket.status))}</span></td>
@@ -709,8 +783,8 @@ function showNewTicketAlert(arrived) {
   latestAlertTicketId = newest.id;
   const count = arrived.length;
   const message = count === 1
-    ? `Ticket ${newest.id} — ${newest.subject || "New support request"}`
-    : `${count} new tickets arrived. Latest: ${newest.id} — ${newest.subject || "New support request"}`;
+    ? `Ticket ${newest.id} — ${displayTicketSubject(newest)}`
+    : `${count} new tickets arrived. Latest: ${newest.id} — ${displayTicketSubject(newest)}`;
   const meta = [newest.firmName, newest.serial, newest.name].filter(Boolean).join(" · ");
   $("#new-ticket-alert-message").textContent = message;
   $("#new-ticket-alert-meta").textContent = meta;
@@ -889,7 +963,7 @@ async function openTicket(id) {
     ticket.serial ? `Serial: ${escapeHtml(ticket.serial)}` : "",
     assigneeLabel ? `Assigned to: ${escapeHtml(assigneeLabel)}` : "Unassigned",
   ].filter(Boolean).join(" · ");
-  $("#detail-content").innerHTML = `<div class="section-kicker">TICKET ${escapeHtml(ticket.id)}</div><h2 class="detail-title">${escapeHtml(ticket.subject)}</h2><div class="detail-meta">${categoryMeta}Updated ${escapeHtml(displayUpdate(ticket))}${detailBits ? ` · ${detailBits}` : ""}</div><div style="margin-top:14px"><span class="status-pill ${statusClass(ticket.status)}">${escapeHtml(displayStatus(ticket.status))}</span></div><div class="detail-block"><strong>CONVERSATION</strong>${renderConversation(messages)}</div>${commentForm}`;
+  $("#detail-content").innerHTML = `<div class="section-kicker">TICKET ${escapeHtml(ticket.id)}</div><h2 class="detail-title">${escapeHtml(displayTicketSubject(ticket))}</h2><div class="detail-meta">${categoryMeta}Updated ${escapeHtml(displayUpdate(ticket))}${detailBits ? ` · ${detailBits}` : ""}</div><div style="margin-top:14px"><span class="status-pill ${statusClass(ticket.status)}">${escapeHtml(displayStatus(ticket.status))}</span></div><div class="detail-block"><strong>CONVERSATION</strong>${renderConversation(messages)}</div>${commentForm}`;
   $("#detail-dialog").showModal();
   $("#assign-to-me")?.addEventListener("click", async () => {
     try {
@@ -1122,7 +1196,9 @@ $("#ticket-form").addEventListener("submit", async (event) => {
     return;
   }
   const id = `TSK-${tickets.length + 1}-${new Date().getFullYear()}`;
-  tickets.unshift({ id, subject: form.get("subject"), category: form.get("category"), updated: "Just now", status: "Open", description: form.get("description") });
+  const description = String(form.get("description") || "").trim();
+  const subject = String(form.get("subject") || "").trim() || description.replace(/\s+/g, " ").slice(0, 180);
+  tickets.unshift({ id, subject, category: form.get("category"), updated: "Just now", status: "Open", description });
   formEl.reset();
   $("#ticket-dialog").close();
   currentFilter = "all";
@@ -1142,6 +1218,11 @@ $("#login-form").addEventListener("submit", async (event) => {
   finally { submit.disabled = false; }
 });
 
+$$('#firm-form [name="serviceCategories"]').forEach((input) => {
+  input.addEventListener("change", syncFirmExpiryFields);
+});
+syncFirmExpiryFields();
+
 $("#firm-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const formElement = event.currentTarget;
@@ -1149,14 +1230,32 @@ $("#firm-form").addEventListener("submit", async (event) => {
   const submit = $("#save-firm");
   const message = $("#firm-form-message");
   const editKey = $("#firm-edit-key").value.trim();
+  const serviceCategories = form.getAll("serviceCategories");
+  const needed = firmExpiryRequirements(serviceCategories);
+  if (!serviceCategories.length) {
+    message.textContent = "Select at least one service category.";
+    return;
+  }
+  if (needed.cloud && !form.get("expiresOnCloud")) {
+    message.textContent = "Enter the Cloud services expiry date.";
+    return;
+  }
+  if (needed.customization && !form.get("expiresOnCustomization")) {
+    message.textContent = "Enter the Customisation services expiry date.";
+    return;
+  }
+  if (needed.asc && !form.get("expiresOnOther")) {
+    message.textContent = "Enter the ASC expiry date.";
+    return;
+  }
   const payload = {
     firmName: form.get("firmName"),
     serialNumber: form.get("serialNumber"),
     expiresOnCloud: form.get("expiresOnCloud") || "",
     expiresOnCustomization: form.get("expiresOnCustomization") || "",
-    expiresOnOther: form.get("expiresOnOther"),
+    expiresOnOther: form.get("expiresOnOther") || "",
     tssExpiresOn: form.get("tssExpiresOn") || "",
-    serviceCategories: form.getAll("serviceCategories"),
+    serviceCategories,
   };
   submit.disabled = true; message.textContent = "";
   try {

@@ -42,6 +42,8 @@ OTP_RE = re.compile(r"^\d{6}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 ALLOWED_STATUSES = {"Open", "In Progress", "Waiting on Customer", "Resolved"}
 ALLOWED_TICKET_CATEGORIES = {"Add-on", "Cloud", "Customization", "GST", "Accounting", "Inventory", "Payroll"}
+ASC_SERVICE_CATEGORY = "ASC"
+ASC_TICKET_CATEGORIES = ("GST", "Accounting", "Inventory", "Payroll")
 STAFF_ROLES = {"admin", "engineer"}
 
 
@@ -163,6 +165,25 @@ def expiry_field_for_category(category):
     return "expiresOnOther"
 
 
+def expand_ticket_categories(categories):
+    selected = _plain_string_list(categories)
+    expanded = []
+    seen = set()
+    has_asc = ASC_SERVICE_CATEGORY in selected or any(item in ASC_TICKET_CATEGORIES for item in selected)
+    for category in selected:
+        if category == ASC_SERVICE_CATEGORY or category in ASC_TICKET_CATEGORIES:
+            continue
+        if category in ALLOWED_TICKET_CATEGORIES and category not in seen:
+            expanded.append(category)
+            seen.add(category)
+    if has_asc:
+        for category in ASC_TICKET_CATEGORIES:
+            if category not in seen:
+                expanded.append(category)
+                seen.add(category)
+    return expanded
+
+
 def firm_expiry_for_category(firm, category):
     field = expiry_field_for_category(category)
     value = clean((firm or {}).get(field), 10)
@@ -187,7 +208,7 @@ def firm_public_services(firm):
         "serialNumber": (firm or {}).get("serialNumber") or (firm or {}).get("serialKey", ""),
         "firmName": (firm or {}).get("firmName", ""),
         "status": (firm or {}).get("status") or "active",
-        "serviceCategories": _plain_string_list((firm or {}).get("serviceCategories")),
+        "serviceCategories": expand_ticket_categories((firm or {}).get("serviceCategories")),
         "expiries": {
             "cloud": {"label": "Cloud Services", "expiresOn": cloud, "status": status_for(cloud)},
             "customization": {
@@ -195,7 +216,7 @@ def firm_public_services(firm):
                 "expiresOn": custom,
                 "status": status_for(custom),
             },
-            "other": {"label": "Remaining Services", "expiresOn": other, "status": status_for(other)},
+            "other": {"label": "ASC", "expiresOn": other, "status": status_for(other)},
         },
         "tssExpiresOn": tss,
         "tssStatus": status_for(tss) if tss else "",
@@ -225,7 +246,7 @@ def assert_ticket_service_active(serial, category, user=None):
             403,
             "Ticket can't be created. This firm's service is not active. Please contact TiSaKa support.",
         )
-    categories = _plain_string_list(firm.get("serviceCategories"))
+    categories = expand_ticket_categories(firm.get("serviceCategories"))
     if category not in categories:
         raise HttpError(400, "Choose a service registered for your firm.")
     expires_on = firm_expiry_for_category(firm, category)
@@ -330,7 +351,11 @@ def safe_profile(user):
         profile["tallySerialKey"] = user["tallySerialKey"]
         profile["serialNumber"] = user.get("serialNumber") or user.get("tallySerialKey")
     if user.get("serviceCategories"):
-        profile["serviceCategories"] = user["serviceCategories"]
+        profile["serviceCategories"] = expand_ticket_categories(user["serviceCategories"])
+    elif user.get("tallySerialKey"):
+        firm = get_customer_record(user.get("tallySerialKey"))
+        if firm:
+            profile["serviceCategories"] = expand_ticket_categories(firm.get("serviceCategories"))
     return profile
 
 
@@ -1144,7 +1169,9 @@ def create_ticket(event, body):
     subject = clean(body.get("subject"), 180)
     category = clean(body.get("category"), 80)
     description = clean(body.get("description"), 8000)
-    if not name or not EMAIL_RE.fullmatch(email) or not phone or not serial or not subject or category not in ALLOWED_TICKET_CATEGORIES or not description:
+    if not subject and description:
+        subject = re.sub(r"\s+", " ", description).strip()[:180]
+    if not name or not EMAIL_RE.fullmatch(email) or not phone or not serial or category not in ALLOWED_TICKET_CATEGORIES or not description:
         raise HttpError(400, "Please complete all required ticket fields with a valid email address.")
     registry = assert_ticket_service_active(serial, category, user)
     rate_limit("TICKET_EMAIL", email, 3600, 8)

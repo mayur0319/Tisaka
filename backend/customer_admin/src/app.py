@@ -11,7 +11,12 @@ from botocore.exceptions import ClientError
 TABLE_NAME = os.environ["CUSTOMER_REGISTRY_TABLE"]
 AUTH_API_URL = os.environ["AUTH_API_URL"].rstrip("/")
 table = boto3.resource("dynamodb").Table(TABLE_NAME)
-ALLOWED_CATEGORIES = {"Add-on", "Cloud", "Customization", "GST", "Accounting", "Inventory", "Payroll"}
+FIRM_CATEGORIES = {"Add-on", "Cloud", "Customization", "ASC"}
+LEGACY_ASC_CATEGORIES = {"GST", "Accounting", "Inventory", "Payroll"}
+ALLOWED_CATEGORIES = FIRM_CATEGORIES | LEGACY_ASC_CATEGORIES
+CLOUD_CATEGORY = "Cloud"
+CUSTOMIZATION_CATEGORY = "Customization"
+ASC_CATEGORY = "ASC"
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 FIRM_PROJECTION = (
     "#key, serialNumber, firmName, serviceCategories, #status, createdAt, updatedAt, "
@@ -95,6 +100,41 @@ def parse_expiry(value, required=False, label="expiry date"):
     return raw
 
 
+def normalize_categories(supplied):
+    if not isinstance(supplied, list):
+        supplied = []
+    selected = []
+    has_asc = False
+    for value in supplied:
+        category = clean(value, 80)
+        if category == ASC_CATEGORY or category in LEGACY_ASC_CATEGORIES:
+            has_asc = True
+        elif category in FIRM_CATEGORIES and category not in selected:
+            selected.append(category)
+    if has_asc and ASC_CATEGORY not in selected:
+        selected.append(ASC_CATEGORY)
+    return selected
+
+
+def expiry_requirements(categories):
+    selected = set(categories or [])
+    return {
+        "cloud": CLOUD_CATEGORY in selected,
+        "customization": CUSTOMIZATION_CATEGORY in selected,
+        "asc": ASC_CATEGORY in selected or bool(selected & LEGACY_ASC_CATEGORIES),
+    }
+
+
+def require_expiries_for_categories(categories, expires_cloud, expires_custom, expires_other):
+    needed = expiry_requirements(categories)
+    if needed["cloud"] and not expires_cloud:
+        raise ApiError(400, "Enter the Cloud services expiry date.")
+    if needed["customization"] and not expires_custom:
+        raise ApiError(400, "Enter the Customisation services expiry date.")
+    if needed["asc"] and not expires_other:
+        raise ApiError(400, "Enter the ASC expiry date.")
+
+
 def normalize_firm(item):
     if not item:
         return item
@@ -103,7 +143,7 @@ def normalize_firm(item):
         "serialKey": item.get("serialKey", ""),
         "serialNumber": item.get("serialNumber", ""),
         "firmName": item.get("firmName", ""),
-        "serviceCategories": item.get("serviceCategories") or [],
+        "serviceCategories": normalize_categories(item.get("serviceCategories") or []),
         "status": item.get("status") or "active",
         "createdAt": item.get("createdAt", ""),
         "updatedAt": item.get("updatedAt", ""),
@@ -137,28 +177,31 @@ def create_firm(body, admin):
     firm_name = clean(body.get("firmName"), 180)
     serial_number = clean(body.get("serialNumber"), 100)
     serial_key = normalize_serial(serial_number)
-    expires_cloud = parse_expiry(body.get("expiresOnCloud"), label="Cloud services expiry")
-    expires_custom = parse_expiry(body.get("expiresOnCustomization"), label="Customisation services expiry")
+    categories = normalize_categories(body.get("serviceCategories"))
+    needed = expiry_requirements(categories)
+    expires_cloud = parse_expiry(
+        body.get("expiresOnCloud"),
+        required=needed["cloud"],
+        label="Cloud services expiry",
+    )
+    expires_custom = parse_expiry(
+        body.get("expiresOnCustomization"),
+        required=needed["customization"],
+        label="Customisation services expiry",
+    )
     expires_other = parse_expiry(
         body.get("expiresOnOther") or body.get("expiresOn"),
-        required=True,
-        label="Other services expiry",
+        required=needed["asc"],
+        label="ASC expiry",
     )
-    tss_expires = parse_expiry(body.get("tssExpiresOn"), label="TSS expiry")
-    supplied = body.get("serviceCategories")
-    if not isinstance(supplied, list):
-        supplied = []
-    categories = list(dict.fromkeys(clean(value, 80) for value in supplied if clean(value, 80) in ALLOWED_CATEGORIES))
+    tss_expires = parse_expiry(body.get("tssExpiresOn"), label="License expiry")
     if not firm_name:
         raise ApiError(400, "Enter the firm name.")
     if len(serial_key) < 4:
         raise ApiError(400, "Enter a valid serial number.")
     if not categories:
         raise ApiError(400, "Select at least one service category.")
-    if "Cloud" in categories and not expires_cloud:
-        raise ApiError(400, "Enter the Cloud services expiry date.")
-    if "Customization" in categories and not expires_custom:
-        raise ApiError(400, "Enter the Customisation services expiry date.")
+    require_expiries_for_categories(categories, expires_cloud, expires_custom, expires_other)
     current = now_iso()
     item = {
         "serialKey": serial_key,
@@ -199,11 +242,12 @@ def update_firm(serial_key, body):
         updates.append("firmName = :firmName")
         values[":firmName"] = firm_name
 
+    categories = normalize_categories(existing.get("serviceCategories"))
     if "serviceCategories" in body:
         supplied = body.get("serviceCategories")
         if not isinstance(supplied, list):
             raise ApiError(400, "Select at least one service category.")
-        categories = list(dict.fromkeys(clean(value, 80) for value in supplied if clean(value, 80) in ALLOWED_CATEGORIES))
+        categories = normalize_categories(supplied)
         if not categories:
             raise ApiError(400, "Select at least one service category.")
         updates.append("serviceCategories = :categories")
@@ -217,20 +261,34 @@ def update_firm(serial_key, body):
         names["#status"] = "status"
         values[":status"] = status
 
+    expires_cloud = clean(existing.get("expiresOnCloud"), 10)
+    expires_custom = clean(existing.get("expiresOnCustomization"), 10)
+    expires_other = clean(existing.get("expiresOnOther"), 10) or clean(existing.get("expiresOn"), 10)
+
     if "expiresOnCloud" in body:
+        expires_cloud = parse_expiry(body.get("expiresOnCloud"), label="Cloud services expiry")
         updates.append("expiresOnCloud = :cloud")
-        values[":cloud"] = parse_expiry(body.get("expiresOnCloud"), label="Cloud services expiry")
+        values[":cloud"] = expires_cloud
     if "expiresOnCustomization" in body:
+        expires_custom = parse_expiry(body.get("expiresOnCustomization"), label="Customisation services expiry")
         updates.append("expiresOnCustomization = :custom")
-        values[":custom"] = parse_expiry(body.get("expiresOnCustomization"), label="Customisation services expiry")
+        values[":custom"] = expires_custom
     if "expiresOnOther" in body or "expiresOn" in body:
-        other = parse_expiry(body.get("expiresOnOther") or body.get("expiresOn"), label="Other services expiry")
+        expires_other = parse_expiry(
+            body.get("expiresOnOther") or body.get("expiresOn"),
+            label="ASC expiry",
+        )
         updates.append("expiresOnOther = :other")
         updates.append("expiresOn = :other")
-        values[":other"] = other
+        values[":other"] = expires_other
     if "tssExpiresOn" in body:
         updates.append("tssExpiresOn = :tss")
-        values[":tss"] = parse_expiry(body.get("tssExpiresOn"), label="TSS expiry")
+        values[":tss"] = parse_expiry(body.get("tssExpiresOn"), label="License expiry")
+
+    if "serviceCategories" in body or any(
+        key in body for key in ("expiresOnCloud", "expiresOnCustomization", "expiresOnOther", "expiresOn")
+    ):
+        require_expiries_for_categories(categories, expires_cloud, expires_custom, expires_other)
 
     if len(updates) == 1:
         raise ApiError(400, "No firm updates were provided.")
