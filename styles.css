@@ -124,3 +124,21 @@
 .password-wrap{position:relative;display:block}.password-wrap input{padding-right:58px}.password-toggle{position:absolute;right:8px;top:50%;transform:translateY(-50%);border:0;background:transparent;color:#5f7b90;font-size:10px;font-weight:700;padding:4px 6px;cursor:pointer}.password-toggle:hover{color:var(--navy)}
 
 .login-success{background:#edf6f0;border:1px solid #c7e2d1;border-radius:6px;padding:10px 12px;margin:0 0 12px;color:#2f6b4f;font-size:11px;line-height:1.5;font-weight:600}
+
+.profile-card{width:min(640px,calc(100vw - 30px));padding:28px 28px 24px}
+.profile-card .modal-head{margin-bottom:18px;padding-right:28px}
+.profile-section{margin-top:4px}
+.profile-password-section{margin-top:22px;padding-top:20px;border-top:1px solid var(--line)}
+.profile-password-section h3{font:700 16px Manrope,sans-serif;color:var(--navy-deep);margin:0 0 6px}
+.profile-section-copy{margin:0 0 14px;font-size:12px;line-height:1.5;color:#80909d}
+.profile-readonly{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:16px;padding:12px 14px;border-radius:10px;background:#f5f8fb;border:1px solid var(--line)}
+.profile-readonly span{display:block;font-size:10px;letter-spacing:.1em;font-weight:700;color:#82909c;margin-bottom:4px;text-transform:uppercase}
+.profile-readonly strong{font:600 13px Manrope,sans-serif;color:var(--navy-deep);word-break:break-word}
+.profile-form-message{margin-top:12px;padding:10px 12px;border-radius:8px;font-size:12px;line-height:1.45;background:#edf6f0;border:1px solid #c7e2d1;color:#2f6b4f}
+.profile-form-message.is-error{background:#fff0ef;border-color:#f0c7c3;color:#9b3934}
+.profile-card .modal-actions{justify-content:flex-start}
+.profile-button .profile-menu{font-size:11px;letter-spacing:.04em;font-weight:700;color:#d5e0ea}
+@media(max-width:560px){
+  .profile-readonly{grid-template-columns:1fr}
+  .profile-card{padding:22px 18px}
+}

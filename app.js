@@ -547,6 +547,8 @@ function setRole(role) {
         : "Raise a ticket without signing in, or sign in to track and reply on your requests.";
   $("#profile-name").textContent = currentUser?.name || "Guest";
   $("#profile-email").textContent = currentUser?.email || "Not signed in";
+  const menuLabel = $("#profile-menu-label");
+  if (menuLabel) menuLabel.textContent = currentUser ? "Edit" : "···";
   const initials = userInitials(currentUser) || (role === "agent" ? "TS" : "");
   const avatarContent = initials || '<svg class="user-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"></circle><path d="M4 21a8 8 0 0 1 16 0z"></path></svg>';
   $(".avatar-user").innerHTML = avatarContent;
@@ -587,8 +589,118 @@ function startTicketPolling() {
 }
 
 function anyBlockingDialogOpen() {
-  return ["detail-dialog", "ticket-dialog", "login-dialog", "ticket-success-dialog", "service-expired-dialog", "new-ticket-alert-dialog"]
+  return ["detail-dialog", "ticket-dialog", "login-dialog", "ticket-success-dialog", "service-expired-dialog", "new-ticket-alert-dialog", "profile-dialog"]
     .some((id) => Boolean($("#" + id)?.open));
+}
+
+function setProfileMessage(id, message = "", isError = false) {
+  const node = $("#" + id);
+  if (!node) return;
+  node.textContent = message;
+  node.classList.toggle("hidden", !message);
+  node.classList.toggle("is-error", Boolean(message && isError));
+}
+
+function openProfileDialog() {
+  if (!currentUser) {
+    openLogin();
+    return;
+  }
+  setSidebarOpen(false);
+  setProfileMessage("profile-form-message");
+  setProfileMessage("password-form-message");
+  $("#profile-email-display").textContent = currentUser.email || "—";
+  const firmBits = [currentUser.firmName, currentUser.serialNumber || currentUser.tallySerialKey].filter(Boolean);
+  $("#profile-firm-wrap").classList.toggle("hidden", !firmBits.length);
+  $("#profile-firm-display").textContent = firmBits.join(" · ") || "—";
+  $("#profile-name-input").value = currentUser.name || "";
+  $("#profile-phone-input").value = currentUser.phone || "";
+  $("#profile-callback-input").value = currentUser.preferredCallback || "";
+  $("#password-form")?.reset();
+  wirePasswordToggles($("#profile-dialog"));
+  $("#profile-dialog").showModal();
+  $("#profile-name-input").focus();
+}
+
+function applyProfileUser(user) {
+  const next = { ...currentUser, ...user };
+  currentUser = {
+    ...next,
+    isAdmin: next.role === "admin",
+    isEngineer: next.role === "engineer",
+  };
+  $("#profile-name").textContent = currentUser.name || "Guest";
+  $("#profile-email").textContent = currentUser.email || "Not signed in";
+  $("#ticket-name").value = currentUser.name || "";
+  $("#ticket-email").value = currentUser.email || "";
+  const phoneInput = $('#ticket-form [name="phone"]');
+  if (phoneInput && currentUser.phone) phoneInput.value = currentUser.phone;
+}
+
+async function saveProfileDetails(event) {
+  event.preventDefault();
+  if (!currentUser) return;
+  const name = $("#profile-name-input").value.trim();
+  const phone = $("#profile-phone-input").value.trim();
+  const preferredCallback = $("#profile-callback-input").value;
+  if (!name) {
+    setProfileMessage("profile-form-message", "Enter your name.", true);
+    return;
+  }
+  const submit = $("#save-profile");
+  submit.disabled = true;
+  setProfileMessage("profile-form-message");
+  try {
+    if (realMode) {
+      const result = await apiRequest("/auth/me", {
+        method: "PATCH",
+        body: JSON.stringify({ name, phone, preferredCallback }),
+      });
+      applyProfileUser(result.user);
+    } else {
+      applyProfileUser({ ...currentUser, name, phone, preferredCallback });
+    }
+    setProfileMessage("profile-form-message", "Profile details saved.");
+    toast("Profile updated.");
+  } catch (error) {
+    setProfileMessage("profile-form-message", error.message, true);
+  } finally {
+    submit.disabled = false;
+  }
+}
+
+async function saveProfilePassword(event) {
+  event.preventDefault();
+  if (!currentUser) return;
+  const currentPassword = $("#profile-current-password").value;
+  const newPassword = $("#profile-new-password").value;
+  const confirmPassword = $("#profile-confirm-password").value;
+  if (newPassword !== confirmPassword) {
+    setProfileMessage("password-form-message", "New password and confirmation do not match.", true);
+    return;
+  }
+  if (newPassword.length < 12) {
+    setProfileMessage("password-form-message", "Use a password with at least 12 characters.", true);
+    return;
+  }
+  const submit = $("#save-password");
+  submit.disabled = true;
+  setProfileMessage("password-form-message");
+  try {
+    if (realMode) {
+      await apiRequest("/auth/password", {
+        method: "POST",
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+    }
+    $("#password-form")?.reset();
+    setProfileMessage("password-form-message", realMode ? "Password updated successfully." : "Password updated. (Preview only)");
+    toast(realMode ? "Password updated." : "Password updated. (Preview only)");
+  } catch (error) {
+    setProfileMessage("password-form-message", error.message, true);
+  } finally {
+    submit.disabled = false;
+  }
 }
 
 function showNewTicketAlert(arrived) {
@@ -953,6 +1065,10 @@ function openRaiseTicket() {
   }
   $("#ticket-email").value = currentUser?.email || "";
   $("#ticket-name").value = currentUser?.name || "";
+  const phoneInput = $('#ticket-form [name="phone"]');
+  if (phoneInput && currentUser?.phone) phoneInput.value = currentUser.phone;
+  const callbackInput = $('#ticket-form [name="callback"]');
+  if (callbackInput && currentUser?.preferredCallback) callbackInput.value = currentUser.preferredCallback;
   const serialInput = $("#ticket-serial");
   if (currentUser?.tallySerialKey) {
     serialInput.value = currentUser.tallySerialKey;
@@ -1128,7 +1244,10 @@ $("#sidebar-backdrop").addEventListener("click", () => setSidebarOpen(false));
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && $("#sidebar").classList.contains("open")) setSidebarOpen(false);
 });
-$("#profile-button").addEventListener("click", () => toast("Profile settings will be available after sign-in is connected"));
+$("#profile-button").addEventListener("click", openProfileDialog);
+$(".top-avatar")?.addEventListener("click", openProfileDialog);
+$("#profile-form")?.addEventListener("submit", (event) => { saveProfileDetails(event).catch(() => {}); });
+$("#password-form")?.addEventListener("submit", (event) => { saveProfilePassword(event).catch(() => {}); });
 async function initializePortal() {
   try {
     if (!realMode) { setTicketAreaVisible(true); setRole("customer"); return; }

@@ -27,6 +27,10 @@ Parameters:
     NoEcho: true
     MinLength: 32
     Description: Random secret for hashing verification codes.
+  PortalDomain:
+    Type: String
+    Default: connect.tisakacv.in
+    Description: Custom HTTPS hostname for the portal (Route 53 / CloudFront alias). Used for CORS and email links.
 
 Resources:
   TicketTable:
@@ -150,7 +154,8 @@ Resources:
           ADMIN_EMAIL: !Ref AdminEmail
           ADMIN_EMAILS: !Ref AdminEmail
           OTP_PEPPER: !Ref OtpPepper
-          ALLOWED_ORIGIN: !Sub 'https://${SiteDistribution.DomainName}'
+          # Prefer the custom portal domain for email/ticket links; CloudFront DNS still works for browsing.
+          ALLOWED_ORIGIN: !Sub 'https://${PortalDomain}'
 
   ApiFunctionUrl:
     Type: AWS::Lambda::Url
@@ -160,6 +165,7 @@ Resources:
       InvokeMode: BUFFERED
       Cors:
         AllowOrigins:
+          - !Sub 'https://${PortalDomain}'
           - !Sub 'https://${SiteDistribution.DomainName}'
         AllowMethods: [GET, POST, PATCH]
         AllowHeaders: [authorization, content-type]
@@ -227,6 +233,7 @@ Resources:
       InvokeMode: BUFFERED
       Cors:
         AllowOrigins:
+          - !Sub 'https://${PortalDomain}'
           - !Sub 'https://${SiteDistribution.DomainName}'
         AllowMethods: [GET, POST, PUT, PATCH, DELETE]
         AllowHeaders: [authorization, content-type]
@@ -333,8 +340,11 @@ Resources:
 
 Outputs:
   SiteUrl:
-    Description: HTTPS URL for the TISAKA portal.
+    Description: CloudFront DNS URL for the TISAKA portal.
     Value: !Sub 'https://${SiteDistribution.DomainName}'
+  PortalUrl:
+    Description: Custom domain URL for the TISAKA portal.
+    Value: !Sub 'https://${PortalDomain}'
   ApiFunctionUrl:
     Description: Lambda Function URL used by the portal.
     Value: !GetAtt ApiFunctionUrl.FunctionUrl

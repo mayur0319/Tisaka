@@ -37,7 +37,7 @@ The Function URL uses public invocation, so Lambda validates opaque session toke
 - `POST /auth/signup/start`, `POST /auth/signup/verify` — request and confirm signup code
 - `POST /auth/login` — email and password login
 - `POST /auth/reset/start`, `POST /auth/reset/verify` — request and confirm password reset
-- `GET /auth/me`, `POST /auth/logout` — session operations
+- `GET /auth/me`, `PATCH /auth/me`, `POST /auth/password`, `POST /auth/logout` — session, profile, and password operations
 - `GET /health` — health check
 - `POST /tickets` — guest or signed-in ticket creation
 - `GET /tickets` — signed-in customer's tickets, or admin queue

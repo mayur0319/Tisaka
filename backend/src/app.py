@@ -320,6 +320,10 @@ def safe_profile(user):
         "accountStatus": user.get("accountStatus") or "active",
         "createdAt": user.get("createdAt", ""),
     }
+    if user.get("phone"):
+        profile["phone"] = user["phone"]
+    if user.get("preferredCallback"):
+        profile["preferredCallback"] = user["preferredCallback"]
     if user.get("firmName"):
         profile["firmName"] = user["firmName"]
     if user.get("tallySerialKey"):
@@ -328,6 +332,128 @@ def safe_profile(user):
     if user.get("serviceCategories"):
         profile["serviceCategories"] = user["serviceCategories"]
     return profile
+
+
+def validate_phone(phone, required=False):
+    value = clean(phone, 40)
+    if not value:
+        if required:
+            raise HttpError(400, "Enter a mobile number.")
+        return ""
+    digits = re.sub(r"\D", "", value)
+    if len(digits) < 8 or len(digits) > 15:
+        raise HttpError(400, "Enter a valid mobile number.")
+    return value
+
+
+def bearer_token(event):
+    headers = event.get("headers") or {}
+    authorization = headers.get("authorization") or headers.get("Authorization") or ""
+    if not authorization.startswith("Bearer "):
+        return ""
+    return authorization[7:].strip()
+
+
+def update_me(event, body):
+    user = get_user(event)
+    set_parts = ["updatedAt = :now"]
+    remove_parts = []
+    values = {":now": now_iso()}
+    names = {}
+    if "name" in body:
+        name = clean(body.get("name"), 120)
+        if not name:
+            raise HttpError(400, "Enter your name.")
+        set_parts.append("#name = :name")
+        values[":name"] = name
+        names["#name"] = "name"
+    if "phone" in body:
+        phone = validate_phone(body.get("phone"))
+        if phone:
+            set_parts.append("phone = :phone")
+            values[":phone"] = phone
+        else:
+            remove_parts.append("phone")
+    if "preferredCallback" in body:
+        callback = clean(body.get("preferredCallback"), 80)
+        if callback:
+            set_parts.append("preferredCallback = :callback")
+            values[":callback"] = callback
+        else:
+            remove_parts.append("preferredCallback")
+    if len(set_parts) == 1 and not remove_parts:
+        raise HttpError(400, "No profile updates were provided.")
+    expression = "SET " + ", ".join(set_parts)
+    if remove_parts:
+        expression += " REMOVE " + ", ".join(remove_parts)
+    args = {
+        "Key": user_key(user["email"]),
+        "UpdateExpression": expression,
+        "ExpressionAttributeValues": values,
+        "ReturnValues": "ALL_NEW",
+        "ConditionExpression": "attribute_exists(PK)",
+    }
+    if names:
+        args["ExpressionAttributeNames"] = names
+    try:
+        result = table.update_item(**args)
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            raise HttpError(404, "Profile not found.")
+        raise
+    return response(200, {"user": safe_profile(result["Attributes"])})
+
+
+def change_password(event, body):
+    user = get_user(event)
+    current_password = body.get("currentPassword")
+    new_password = body.get("newPassword")
+    if not isinstance(current_password, str) or not current_password:
+        raise HttpError(400, "Enter your current password.")
+    validate_password(new_password)
+    if current_password == new_password:
+        raise HttpError(400, "Choose a new password that is different from your current one.")
+    stored_hash = user.get("passwordHash") or dummy_password_hash
+    valid = False
+    try:
+        valid = password_hasher.verify(stored_hash, current_password)
+    except (VerifyMismatchError, VerificationError, InvalidHashError):
+        valid = False
+    if not valid:
+        raise HttpError(401, "Current password is incorrect.")
+    next_version = int(user.get("authVersion", 1)) + 1
+    password_hash = password_hasher.hash(new_password)
+    try:
+        result = table.update_item(
+            Key=user_key(user["email"]),
+            UpdateExpression="SET passwordHash = :hash, updatedAt = :now, authVersion = :version",
+            ConditionExpression="attribute_exists(PK)",
+            ExpressionAttributeValues={
+                ":hash": password_hash,
+                ":now": now_iso(),
+                ":version": next_version,
+            },
+            ReturnValues="ALL_NEW",
+        )
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            raise HttpError(404, "Profile not found.")
+        raise
+    token = bearer_token(event)
+    if len(token) >= 32:
+        try:
+            table.update_item(
+                Key={"PK": f"SESSION#{hash_key(token)}", "SK": "META"},
+                UpdateExpression="SET authVersion = :version",
+                ConditionExpression="attribute_exists(PK)",
+                ExpressionAttributeValues={":version": next_version},
+            )
+        except ClientError:
+            pass
+    return response(200, {
+        "message": "Password updated successfully.",
+        "user": safe_profile(result["Attributes"]),
+    })
 
 
 def assert_user_can_authenticate(user):
@@ -1563,6 +1689,10 @@ def handler(event, context):
         if method == "GET" and path == "/auth/me":
             user = get_user(event)
             return response(200, {"user": safe_profile(user)})
+        if method == "PATCH" and path == "/auth/me":
+            return update_me(event, body)
+        if method == "POST" and path == "/auth/password":
+            return change_password(event, body)
         if method == "POST" and path == "/auth/logout":
             logout(event)
             return response(204)

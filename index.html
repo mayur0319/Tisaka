@@ -27,10 +27,10 @@
           <button class="nav-item hidden" data-page="engineers" id="engineers-nav"><span class="nav-icon">⚙</span><span>Engineers</span></button>
         </nav>
         <div class="sidebar-bottom">
-          <button class="profile-button" id="profile-button">
+          <button class="profile-button" id="profile-button" type="button" title="Account settings">
             <span class="avatar avatar-user"><svg class="user-glyph" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"></circle><path d="M4 21a8 8 0 0 1 16 0z"></path></svg></span>
             <span class="profile-copy"><strong id="profile-name">Guest</strong><small id="profile-email">Not signed in</small></span>
-            <span class="profile-menu">···</span>
+            <span class="profile-menu" id="profile-menu-label">···</span>
           </button>
         </div>
       </aside>
@@ -251,6 +251,55 @@
           <button class="button button-secondary" type="button" data-close="new-ticket-alert-dialog">Dismiss</button>
           <button class="button button-primary" type="button" id="open-new-ticket-alert">View ticket</button>
         </div>
+      </div>
+    </dialog>
+
+    <dialog class="modal" id="profile-dialog">
+      <div class="modal-card profile-card">
+        <button type="button" class="close-button" data-close="profile-dialog" aria-label="Close">×</button>
+        <div class="modal-head">
+          <div>
+            <div class="section-kicker">YOUR ACCOUNT</div>
+            <h2>Update profile</h2>
+            <p>Keep your contact details current so support can reach you quickly.</p>
+          </div>
+        </div>
+
+        <form id="profile-form" class="profile-section">
+          <div class="profile-readonly">
+            <div><span>Email</span><strong id="profile-email-display">—</strong></div>
+            <div id="profile-firm-wrap" class="hidden"><span>Firm / serial</span><strong id="profile-firm-display">—</strong></div>
+          </div>
+          <div class="form-grid">
+            <label class="field"><span>Full name <em>*</em></span><input name="name" id="profile-name-input" required maxlength="120" placeholder="Your full name" /></label>
+            <label class="field"><span>Mobile number</span><input name="phone" id="profile-phone-input" type="tel" maxlength="40" placeholder="+91 98765 43210" /></label>
+            <label class="field field-wide"><span>Preferred callback time</span>
+              <select name="preferredCallback" id="profile-callback-input">
+                <option value="">No preference</option>
+                <option>Any time during business hours</option>
+                <option>Morning (9 am – 12 pm)</option>
+                <option>Afternoon (12 pm – 3 pm)</option>
+                <option>Evening (3 pm – 6 pm)</option>
+                <option>Please reply by email</option>
+              </select>
+            </label>
+          </div>
+          <div class="profile-form-message hidden" id="profile-form-message" role="status"></div>
+          <div class="modal-actions"><button class="button button-primary" type="submit" id="save-profile">Save details <span>→</span></button></div>
+        </form>
+
+        <form id="password-form" class="profile-section profile-password-section">
+          <div class="section-kicker">SECURITY</div>
+          <h3>Update password</h3>
+          <p class="profile-section-copy">Use at least 12 characters. Other devices will need to sign in again.</p>
+          <div class="form-grid">
+            <label class="field field-wide"><span>Current password <em>*</em></span><span class="password-wrap"><input type="password" id="profile-current-password" name="currentPassword" required minlength="12" autocomplete="current-password" /><button type="button" class="password-toggle" data-toggle-password="profile-current-password" aria-label="Show password">Show</button></span></label>
+            <label class="field"><span>New password <em>*</em></span><span class="password-wrap"><input type="password" id="profile-new-password" name="newPassword" required minlength="12" autocomplete="new-password" /><button type="button" class="password-toggle" data-toggle-password="profile-new-password" aria-label="Show password">Show</button></span></label>
+            <label class="field"><span>Confirm new password <em>*</em></span><span class="password-wrap"><input type="password" id="profile-confirm-password" name="confirmPassword" required minlength="12" autocomplete="new-password" /><button type="button" class="password-toggle" data-toggle-password="profile-confirm-password" aria-label="Show password">Show</button></span></label>
+          </div>
+          <div class="profile-form-message hidden" id="password-form-message" role="status"></div>
+          <div class="modal-actions"><button class="button button-secondary" type="submit" id="save-password">Update password</button></div>
+        </form>
       </div>
     </dialog>
 
